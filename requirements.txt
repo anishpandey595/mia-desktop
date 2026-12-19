@@ -1,0 +1,22 @@
+PySide6>=6.7.0
+PySide6-Fluent-Widgets>=1.11.0
+pillow>=10.0.0
+pywin32>=306
+psutil>=5.9.0
+mss>=9.0.1
+pynput>=1.7.7
+uiautomation>=2.0.20
+pycaw>=20240210
+winotify>=1.1.0
+sounddevice>=0.4.6
+numpy>=1.26.0
+edge-tts>=6.1.0
+requests>=2.31.0
+SpeechRecognition>=3.10.0
+PyAudioWPatch>=0.2.12
+aec-audio-processing>=1.0.0
+sherpa-onnx>=1.12.0
+pytest>=8.0.0
+# Optional extras (install on demand):
+# opencv-python-headless>=4.10.0,<5.0.0
+# mediapipe>=0.10.20

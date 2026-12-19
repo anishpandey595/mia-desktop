@@ -1,0 +1,30 @@
+# Python & Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Packaging & Release Artifacts
+build/
+dist/
+*.spec.bak
+
+# Local Secrets, User Data & Logs
+.env
+.env.*
+secrets.bin
+face_id.bin
+user_profile.md
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.log
+imported_downloads/
+assets/yuki/_debug_preview.png
+assets/yuki/_engine_verify.png

@@ -1,0 +1,82 @@
+{
+  "wake": [
+    "hey mia",
+    "hey miya",
+    "hey miyan",
+    "he mia",
+    "he miya",
+    "he miyan",
+    "hay mia",
+    "hay miya",
+    "hello mia",
+    "hello miya",
+    "hello miyan",
+    "hi mia",
+    "hi miya",
+    "okay mia",
+    "ok mia",
+    "mia wake up",
+    "hey yuki",
+    "hello yuki",
+    "hi yuki"
+  ],
+  "commands": {
+    "stop": [
+      "stop",
+      "stop listening",
+      "mia stop",
+      "mia ruko",
+      "ruko",
+      "chup",
+      "quiet"
+    ],
+    "sleep": [
+      "sleep",
+      "go to sleep",
+      "so ja"
+    ],
+    "wave": [
+      "wave",
+      "say hi",
+      "hello"
+    ],
+    "open_chrome": [
+      "open chrome",
+      "chrome kholo"
+    ],
+    "open_notepad": [
+      "open notepad",
+      "notepad kholo"
+    ],
+    "open_calculator": [
+      "open calculator",
+      "calculator kholo"
+    ],
+    "snap_left": [
+      "snap left",
+      "window left"
+    ],
+    "snap_right": [
+      "snap right",
+      "window right"
+    ],
+    "minimize_window": [
+      "minimize window",
+      "minimize"
+    ],
+    "close_window": [
+      "close window",
+      "band karo"
+    ],
+    "volume_up": [
+      "volume up"
+    ],
+    "volume_down": [
+      "volume down"
+    ],
+    "volume_mute": [
+      "mute volume",
+      "mute"
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+"""Hot-swappable 2D character packs."""
