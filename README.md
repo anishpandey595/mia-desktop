@@ -1,16 +1,40 @@
-# Mia Desktop
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/header-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/header-light.svg" />
+  <img alt="Mia Desktop — Bilingual Windows Voice Companion" src="./assets/header-light.svg" width="100%" />
+</picture>
 
-A local-first 2D anime AI companion for Windows built with Python, PySide6 Fluent UI, bidirectional **Gemini Live** voice, system-wide **WebRTC AEC3** echo cancellation, local `"Hey Mia"` wake-word detection, and guarded visual desktop control.
+A lightweight, local-first 2D desktop companion for Windows that actually hears you over YouTube or music, switches smoothly between **English and Hindi**, and can control Windows apps safely without handing over your machine.
 
-## What It Actually Solves
+![Mia Desktop Studio](./assets/mia-desktop-hero.png)
 
-- **Hands-free voice with echo cancellation** — Streams audio over Gemini Live WebSocket while cancelling system speaker audio via WASAPI loopback + WebRTC AEC3 so music or YouTube does not interrupt conversation.
-- **Local wake word & desktop studio** — On-demand `sherpa-onnx` int8 Zipformer KWS model tuned for English and Indian-English accents, paired with a 3-tab Fluent UI studio (`Mia / Voice / Settings`) and a `Ctrl+Space` floating command bar.
-- **Guarded desktop automation & BYOK privacy** — Windows UI Automation with numbered clickable overlays, an `Esc` kill-switch, human mouse-takeover guard, and per-user Windows DPAPI key encryption (`secrets.bin`).
+<!-- MP4_SLOT -->
+![Mia Desktop Bilingual Demo (Captioned GIF)](./assets/mia-desktop-demo.gif)
 
-## Quickstart (Windows 10/11)
+<table>
+  <tr>
+    <td width="50%"><img src="./assets/mia-desktop-control.png" width="100%" alt="Mia opening Notepad and typing by voice" /></td>
+    <td width="50%"><img src="./assets/mia-desktop-bilingual.png" width="100%" alt="Mia natural Hindi conversation" /></td>
+  </tr>
+</table>
 
-Prebuilt portable releases live on the [GitHub Releases](https://github.com/anishpandey595/mia-desktop/releases) page, or run directly from source:
+## Why I Built This
+
+- **Hands-free voice without headphones** — System-wide **WebRTC AEC3** + WASAPI loopback cancels speaker audio in real time so you can talk naturally while videos or music play.
+- **Bilingual English + Hindi out of the box** — Bidirectional **Gemini Live** streaming handles casual code-switching and instant barge-in, backed by a local `sherpa-onnx` `"Hey Mia"` wake word.
+- **Guarded desktop automation** — Opens apps, types notes, navigates `#32770` Save/Open dialogs, and renders numbered clickable overlays via Windows UI Automation—with an immediate `Esc` kill-switch and mouse-takeover protection.
+
+## How It Works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/arch-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/arch-light.svg" />
+  <img alt="Mia Desktop Voice-to-Desktop Architecture" src="./assets/arch-light.svg" width="100%" />
+</picture>
+
+## Quickstart (Windows 10 / 11)
+
+Grab the portable release zip from [GitHub Releases](https://github.com/anishpandey595/mia-desktop/releases), or run from source with Python 3.11+:
 
 ```powershell
 git clone https://github.com/anishpandey595/mia-desktop.git
@@ -21,23 +45,30 @@ python -m venv .venv
 .\.venv\Scripts\python.exe run_mia.pyw
 ```
 
-Verify and build:
+Open **Mia Studio** (double-click Mia or click the right-edge dock) → **Settings → AI & Keys** to add your own Gemini API key (encrypted locally per-user with Windows DPAPI in `secrets.bin`).
 
 ```powershell
+# Self-check & portable build
 .\.venv\Scripts\python.exe -m jimmy_desktop.main --self-check
-.\.venv\Scripts\pytest.exe -q
 .\.venv\Scripts\python.exe scripts\build_release.py
 ```
+
+## Tradeoffs & Current Limits
+
+- **Windows 10/11 only:** Relies directly on WASAPI loopback, Windows UI Automation, and DPAPI encryption.
+- **BYOK Gemini Live key needed for voice:** Wake-word detection and echo cancellation run locally, while bidirectional voice streaming uses your own Gemini API key.
+- **Unsigned portable `.exe`:** Windows SmartScreen will ask for one-time confirmation on first launch; you can always audit and build from source via `scripts\build_release.py`.
 
 See [SECURITY.md](SECURITY.md) and [LICENSE](LICENSE) (MIT).
 
 ---
 
 <p align="center">
-  <sub>Part of <a href="https://github.com/anishpandey595">Anish Kumar Pandey's</a> workshop · Also see:
+  <sub>Built by <a href="https://github.com/anishpandey595">Anish Kumar Pandey</a> ·
   <a href="https://github.com/anishpandey595/jimmy-website-chatbot">AskJimmy</a> ·
-  <a href="https://github.com/anishpandey595/expenseflow-slm-finetune">ExpenseFlow SLM</a> ·
+  <a href="https://github.com/anishpandey595/mia-desktop">Mia Desktop</a> ·
   <a href="https://github.com/anishpandey595/hybrid-abstention-rag">Hybrid Abstention RAG</a> ·
+  <a href="https://github.com/anishpandey595/expenseflow-slm-finetune">ExpenseFlow SLM</a> ·
   <a href="https://github.com/anishpandey595/career-autopilot-jobscraper">Career Autopilot</a> ·
   <a href="https://github.com/anishpandey595/quick-shot">QuickShot</a></sub>
 </p>

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 240" width="1200" height="240" role="img" aria-label="MIA DESKTOP PIPELINE  ·  VOICE → AEC3 → WAKE WORD → GUARDED WINDOWS CONTROL">
+  <title>MIA DESKTOP PIPELINE  ·  VOICE → AEC3 → WAKE WORD → GUARDED WINDOWS CONTROL</title>
+  <style>
+    @keyframes packetFlow {
+      from { stroke-dashoffset: 32; }
+      to { stroke-dashoffset: 0; }
+    }
+    .sig {
+      stroke-dasharray: 5 7;
+      animation: packetFlow 1.5s linear infinite;
+    }
+  </style>
+  <rect x="0" y="0" width="1200" height="240" fill="#0D1117" />
+  <rect x="10" y="10" width="1180" height="220" fill="#121212" stroke="#2E2C29" stroke-width="1" />
+  <text x="40" y="42" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" letter-spacing="2" fill="#9A958C">MIA DESKTOP PIPELINE  ·  VOICE → AEC3 → WAKE WORD → GUARDED WINDOWS CONTROL</text>
+  <line x1="40" y1="54" x2="1160" y2="54" stroke="#2E2C29" stroke-width="1" />
+  <rect x="40" y="68" width="254" height="114" rx="6" fill="#17181C" stroke="#C8B08A" stroke-width="1.1" />
+  <text x="56" y="94" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" letter-spacing="1.6" fill="#C8B08A">01  AUDIO IN</text>
+  <text x="56" y="122" font-family="Georgia, Cambria, 'Times New Roman', serif" font-size="18" fill="#EAE6DF">Mic + WASAPI</text>
+  <text x="56" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#9A958C">Captures voice + speaker</text>
+  <text x="56" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#767169">Real-time WebRTC AEC3</text>
+  <line x1="294" y1="125" x2="322" y2="125" stroke="#C8B08A" stroke-width="1.6" class="sig" />
+  <polygon points="321,121 328,125 321,129" fill="#C8B08A" />
+  <rect x="328" y="68" width="254" height="114" rx="6" fill="#17181C" stroke="#3F3C37" stroke-width="1.1" />
+  <text x="344" y="94" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" letter-spacing="1.6" fill="#C8B08A">02  WAKE WORD</text>
+  <text x="344" y="122" font-family="Georgia, Cambria, 'Times New Roman', serif" font-size="18" fill="#EAE6DF">Sherpa-ONNX KWS</text>
+  <text x="344" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#9A958C">Local &#x27;Hey Mia&#x27; int8</text>
+  <text x="344" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#767169">Tuned for EN / Indian-EN</text>
+  <line x1="582" y1="125" x2="610" y2="125" stroke="#C8B08A" stroke-width="1.6" class="sig" />
+  <polygon points="609,121 616,125 609,129" fill="#C8B08A" />
+  <rect x="616" y="68" width="254" height="114" rx="6" fill="#17181C" stroke="#3F3C37" stroke-width="1.1" />
+  <text x="632" y="94" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" letter-spacing="1.6" fill="#C8B08A">03  LIVE VOICE</text>
+  <text x="632" y="122" font-family="Georgia, Cambria, 'Times New Roman', serif" font-size="18" fill="#EAE6DF">Gemini Live Bidi</text>
+  <text x="632" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#9A958C">Natural EN + Hindi turns</text>
+  <text x="632" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#767169">Instant barge-in &amp; tools</text>
+  <line x1="870" y1="125" x2="898" y2="125" stroke="#C8B08A" stroke-width="1.6" class="sig" />
+  <polygon points="897,121 904,125 897,129" fill="#C8B08A" />
+  <rect x="904" y="68" width="254" height="114" rx="6" fill="#17181C" stroke="#C8B08A" stroke-width="1.1" />
+  <text x="920" y="94" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" letter-spacing="1.6" fill="#C8B08A">04  DESKTOP UI</text>
+  <text x="920" y="122" font-family="Georgia, Cambria, 'Times New Roman', serif" font-size="18" fill="#EAE6DF">Guarded Win UIA</text>
+  <text x="920" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#9A958C">Notepad, tabs &amp; dialogs</text>
+  <text x="920" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#767169">Esc kill-switch + DPAPI</text>
+  <text x="40" y="210" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" letter-spacing="1.4" fill="#767169">run_mia.pyw  ·  PySide6 Fluent Studio  ·  DPAPI Encrypted Vault (%APPDATA%)</text>
+</svg>
