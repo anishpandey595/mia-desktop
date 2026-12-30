@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "1.0.0"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -49,7 +49,7 @@ BUILD_ID: str = f"{BUILD_GIT_HASH}-{BUILD_START_TIME}"
 
 
 def format_version_banner() -> str:
-    return f"Yuki Desktop v{APP_VERSION} | BUILD_ID={BUILD_ID} | git={BUILD_GIT_HASH}"
+    return f"Mia Desktop v{APP_VERSION} | BUILD_ID={BUILD_ID} | git={BUILD_GIT_HASH}"
 
 
 def instance_meta_path(appdata_root: Path) -> Path:

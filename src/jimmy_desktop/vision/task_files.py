@@ -65,6 +65,115 @@ _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 _BAD_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _OVERWRITE_HINT_RE = re.compile(r"\b(?:confirm\s+save\s+as|already\s+exists|replace|overwrite)\b", re.IGNORECASE)
 
+# Official Windows KNOWNFOLDERID GUIDs (supports OneDrive redirection & non-C: profiles dynamically)
+_KNOWN_FOLDER_GUIDS: dict[str, str] = {
+    "desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    "documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+    "downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "pictures": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "music": "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    "videos": "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
+}
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+def _guid_from_string(guid_str: str) -> _GUID:
+    import uuid
+
+    u = uuid.UUID(guid_str)
+    data4 = (ctypes.c_ubyte * 8)(*u.bytes[8:])
+    return _GUID(u.time_low, u.time_mid, u.time_hi_version, data4)
+
+
+def _win32_sh_get_known_folder(guid_str: str) -> str | None:
+    """Resolve a Windows KNOWNFOLDERID via shell32.SHGetKnownFolderPath (follows OneDrive redirects)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        shell32 = ctypes.windll.shell32
+        ole32 = ctypes.windll.ole32
+        guid = _guid_from_string(guid_str)
+        ptr = ctypes.c_wchar_p()
+        hr = int(shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(ptr)))
+        if hr == 0 and ptr.value:
+            val = str(ptr.value)
+            ole32.CoTaskMemFree(ptr)
+            return val
+        if ptr:
+            ole32.CoTaskMemFree(ptr)
+    except Exception:
+        pass
+    return None
+
+
+def resolve_known_folder(
+    folder_name: str = "desktop",
+    *,
+    sh_get_known_folder_fn: Callable[[str], str | None] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Dynamically resolve a Windows user known folder for ANY user, drive, or OneDrive redirect."""
+    key = (folder_name or "desktop").strip().lower()
+    aliases = {
+        "docs": "documents",
+        "my documents": "documents",
+        "pics": "pictures",
+        "my pictures": "pictures",
+        "profile": "home",
+        "user": "home",
+    }
+    key = aliases.get(key, key)
+    base_home = Path(home) if home is not None else Path.home()
+    if key == "home":
+        return base_home
+
+    guid = _KNOWN_FOLDER_GUIDS.get(key)
+    if guid:
+        resolver = sh_get_known_folder_fn or _win32_sh_get_known_folder
+        try:
+            resolved = resolver(guid)
+            if resolved and str(resolved).strip():
+                return Path(str(resolved).strip())
+        except Exception:
+            pass
+        fallback_names = {
+            "desktop": "Desktop",
+            "documents": "Documents",
+            "downloads": "Downloads",
+            "pictures": "Pictures",
+            "music": "Music",
+            "videos": "Videos",
+        }
+        return base_home / fallback_names[key]
+
+    return base_home / "Desktop"
+
+
+def sanitize_save_filename(raw: str) -> str:
+    """Sanitize a Save As filename: reject path traversal/reserved names and strip illegal Windows chars."""
+    txt = (raw or "").strip()
+    if not txt:
+        raise ValueError("Filename cannot be empty.")
+    if ".." in txt or "/" in txt or "\\" in txt:
+        raise ValueError("Path traversal or directory separators are not allowed in filename.")
+    cleaned = _BAD_FILENAME_CHARS_RE.sub("", txt).strip().rstrip(". ")
+    if not cleaned or cleaned in (".", ".."):
+        raise ValueError("Filename contains no valid characters.")
+    stem = cleaned.split(".", 1)[0].strip().lower()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        raise ValueError(f"Reserved Windows filename not allowed: {cleaned}")
+    if len(cleaned) > 180:
+        cleaned = cleaned[:180].rstrip(". ")
+    return cleaned
+
 
 @dataclass(frozen=True)
 class DialogInfo:
@@ -510,24 +619,36 @@ class TaskFiles:
         self,
         filename: str,
         *,
+        folder: str | None = None,
         dialog_backend: Win32DialogBackend | None = None,
-        timeout_sec: float = 2.0,
+        sh_get_known_folder_fn: Callable[[str], str | None] | None = None,
+        timeout_sec: float = 1.5,
     ) -> tuple[bool, str]:
-        """Automate `#32770` Save As dialog with sanitized filename, readback verify & overwrite detection."""
+        """Automate `#32770` Save As dialog with dynamic known-folder path, readback verify & overwrite detection."""
         be = dialog_backend or self._dialog
         dlg = be.get_foreground_dialog()
         if dlg is None or dlg.class_name != "#32770":
             return False, enforce_hinglish_only("Save As (#32770) dialog open nahi mila.")
 
-        clean_name = sanitize_basename(filename)
+        clean_name = sanitize_save_filename(filename)
+        if folder and str(folder).strip():
+            target_dir = resolve_known_folder(
+                str(folder).strip(),
+                sh_get_known_folder_fn=sh_get_known_folder_fn,
+                home=self._home,
+            )
+            payload_text = str(target_dir / clean_name)
+        else:
+            payload_text = clean_name
+
         edit_hwnd = be.find_filename_edit(dlg.hwnd)
         if not edit_hwnd:
             return False, enforce_hinglish_only("Save dialog mein filename box nahi mila.")
 
-        if not be.set_text(edit_hwnd, clean_name):
+        if not be.set_text(edit_hwnd, payload_text):
             return False, enforce_hinglish_only("Save filename set nahi ho paaya.")
         readback = be.get_text(edit_hwnd)
-        if readback != clean_name:
+        if readback != payload_text:
             return False, enforce_hinglish_only("Save filename readback mismatch; cancelled.")
 
         if not be.click_button(dlg.hwnd, IDOK):
@@ -569,6 +690,8 @@ __all__ = [
     "default_user_folders",
     "file_identity_stamp",
     "is_within_user_folders",
+    "resolve_known_folder",
     "sanitize_basename",
+    "sanitize_save_filename",
     "validate_email",
 ]

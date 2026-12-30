@@ -54,11 +54,15 @@ def dispatch_floating_command(
     gemini_live_ctrl: Any = None,
     fallback_submit: Callable[[str], None] | None = None,
     capture_jpeg_fn: Callable[[], bytes | None] | None = None,
+    unified_router: Any = None,
 ) -> str:
-    """Route a floating bar command to Gemini Live (`clientContent` + inline JPEG) when active, else fallback router/LLM."""
+    """Route a floating bar command through UnifiedCommandRouter when supplied, else Gemini Live / fallback router/LLM."""
     clean = enforce_hinglish_only((text or "").strip(), fallback="")
     if not clean:
         return "empty"
+    if unified_router is not None and hasattr(unified_router, "route_text"):
+        outcome = unified_router.route_text(clean, entrypoint="floating_bar")
+        return str(getattr(outcome, "route", "router_llm"))
     if gemini_live_ctrl is not None and getattr(gemini_live_ctrl, "running", False):
         if hasattr(gemini_live_ctrl, "send_text_command"):
             jpg = capture_jpeg_fn() if callable(capture_jpeg_fn) else None
@@ -75,6 +79,7 @@ def create_floating_command_bar(
     on_submit: Callable[[str], None] | None = None,
     on_stop: Callable[[], None] | None = None,
     on_mic_toggle: Callable[[], None] | None = None,
+    on_hide: Callable[[], None] | None = None,
     clock_fn: Callable[[], float] | None = None,
 ) -> Any:
     """Create the sleek Jiwa-grade top-center dark matte pill FloatingCommandBar (320x44, ZERO Win32 blur)."""
@@ -127,6 +132,7 @@ def create_floating_command_bar(
             self._on_submit = on_submit
             self._on_stop = on_stop
             self._on_mic_toggle = on_mic_toggle
+            self._on_hide = on_hide
             self.esc_ctrl = DoubleEscController(clock_fn=clock_fn)
             self._is_running = False
             self._mic_active = False
@@ -267,9 +273,18 @@ def create_floating_command_bar(
             action = self.esc_ctrl.on_escape()
             if action == "hide":
                 self.hide()
+                self._notify_hidden()
             else:
                 self._trigger_stop()
             return action
+
+        def _notify_hidden(self) -> None:
+            self.set_running(False)
+            if self._on_hide is not None:
+                try:
+                    self._on_hide()
+                except Exception:
+                    pass
 
         def keyPressEvent(self, event: QKeyEvent) -> None:
             if event.key() == Qt.Key.Key_Escape:
@@ -281,6 +296,7 @@ def create_floating_command_bar(
         def toggle_bar(self) -> None:
             if self.isVisible():
                 self.hide()
+                self._notify_hidden()
             else:
                 self.esc_ctrl.reset()
                 self._reposition_top_center()

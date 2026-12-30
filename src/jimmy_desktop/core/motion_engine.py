@@ -264,8 +264,9 @@ class YukiMotionEngine:
         self._wag_burst_timer = 0.0
         self._wag_dir = 1.0
 
-        # Sleep Zzz animation phase
+        # Sleep Zzz animation phase & explicit manual sleep lock
         self._zzz_phase = 0.25
+        self._manual_sleep_locked = False
 
         # Screen work-area bounds for autonomous taskbar walks
         self._screen_min_x = 24.0
@@ -297,6 +298,26 @@ class YukiMotionEngine:
     @property
     def mood(self) -> str:
         return self._mood
+
+    @property
+    def manual_sleep_locked(self) -> bool:
+        return self._manual_sleep_locked
+
+    def enter_locked_sleep(self) -> None:
+        """Enter explicit user-requested sleep and lock against Layer-2 auto-idle & transient mood wakeups."""
+        self._is_speaking = False
+        self._audio_rms = 0.0
+        self._mouth_env = 0.0
+        self.set_pose("sleep")
+        self._manual_sleep_locked = True
+        self._mood = "sleepy"
+
+    def wake_from_sleep(self, pose: str = "stand") -> None:
+        """Explicitly release manual sleep lock and wake Mia into an awake pose."""
+        self._manual_sleep_locked = False
+        self._mood = "idle"
+        target_pose = pose if pose in ("stand", "sit_left", "sit_right") else "stand"
+        self.set_pose(target_pose)
 
     def set_active(self, active: bool) -> None:
         self._active = bool(active)
@@ -341,6 +362,10 @@ class YukiMotionEngine:
             self._is_speaking = True
         elif prev == "speaking":
             self._is_speaking = False
+
+        # Protect explicit manual sleep lock from ALL transient/ambient mood changes.
+        if self._manual_sleep_locked and norm != "sleepy":
+            return
 
         # Protect explicit/active sleep pose from being overwritten by live voice HUD transitions.
         if self._pose_key == "sleep" and norm in _VOICE_HUD_MOODS:
@@ -440,6 +465,7 @@ class YukiMotionEngine:
         self._action_mode = None
         self._walk_dx_accum = 0.0
         if norm in ("stand", "sit_left", "sit_right"):
+            self._manual_sleep_locked = False
             self._idle_pose = norm
             self._pose_key = norm
             self._facing = 1 if norm == "sit_right" else -1
@@ -465,6 +491,7 @@ class YukiMotionEngine:
         self._reset_micro_timer()
 
     def trigger_wave(self, *, return_pose: str | None = None) -> None:
+        self._manual_sleep_locked = False
         if self._pose_key == "sleep":
             self._idle_pose = "sit_left"
         self._return_pose = return_pose or self._idle_pose
@@ -738,7 +765,11 @@ class YukiMotionEngine:
         )
 
         # 4. Layer 2: Continuous Breathing
-        is_sleep = self._pose_key == "sleep"
+        if self._manual_sleep_locked:
+            self._pose_key = "sleep"
+            self._action_mode = None
+            self._walk_dx_accum = 0.0
+        is_sleep = self._pose_key == "sleep" or self._manual_sleep_locked
         b_period = self.BREATH_PERIOD_SLEEP_SEC if is_sleep else self.BREATH_PERIOD_AWAKE_SEC
         b_amp = self.BREATH_AMP_SLEEP if is_sleep else self.BREATH_AMP_AWAKE
         breath_wave = 0.5 * (1.0 - math.cos(2.0 * math.pi * (self._elapsed / b_period)))
@@ -748,10 +779,11 @@ class YukiMotionEngine:
         if is_sleep or self._mood == "sleepy":
             self._zzz_phase = (self._zzz_phase + dt * 0.35) % 1.0
 
-        # 5. Layer 2: Weighted Random Micro-Behaviors (15-45s while awake & idle)
+        # 5. Layer 2: Weighted Random Micro-Behaviors (15-45s while awake & idle; NEVER when manual_sleep_locked)
         if (
             self.auto_idle_enabled
             and not is_sleep
+            and not self._manual_sleep_locked
             and not self._is_dragging
             and self._action_mode is None
             and not self._is_speaking
@@ -897,3 +929,22 @@ class YukiMotionEngine:
 
 # Convenient alias
 MotionEngine = YukiMotionEngine
+
+
+def compute_side_edge_park_pos(
+    work_area: tuple[int, int, int, int],
+    sprite_w: int,
+    sprite_h: int,
+    *,
+    margin_x: int = 16,
+    margin_y: int = 0,
+) -> tuple[int, int]:
+    """Compute bottom-right side-edge park (x, y) clamped cleanly to ANY monitor work_area (left, top, w, h)."""
+    left, top, width, height = work_area
+    sw = max(1, int(sprite_w))
+    sh = max(1, int(sprite_h))
+    max_x = int(left) + max(0, int(width) - sw)
+    max_y = int(top) + max(0, int(height) - sh)
+    px = max(int(left), min(max_x, int(left) + int(width) - sw - max(0, int(margin_x))))
+    py = max(int(top), min(max_y, int(top) + int(height) - sh - max(0, int(margin_y))))
+    return (px, py)

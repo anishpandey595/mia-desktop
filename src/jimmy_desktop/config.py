@@ -320,11 +320,12 @@ class AppSettings:
     proactive_use_llm: bool = False
     sleep_time: str = "00:00"
     wake_time: str = "07:00"
+    sleep_auto_wake_minutes: int = 0  # 0 = stay locked asleep until user wakes; >0 = auto-wake into FREE_ROAM after N min
     memory_enabled: bool = True
     smart_memory_online: bool = False
     smart_replies_online: bool = True
     google_stt_fallback: bool = True
-    wake_word_enabled: bool = False
+    wake_word_enabled: bool = True
     offline_tts_fallback: bool = False  # Default OFF: keep en-IN-NeerjaNeural strictly primary; only use SAPI5 offline if user opts in
     voice_engine_mode: str = "gemini_live"  # "gemini_live" | "standard"
     voice_engine_explicit: bool = False  # True when user explicitly locks Standard mode
@@ -403,6 +404,7 @@ class AppSettings:
         self.proactive_use_llm = bool(self.proactive_use_llm)
         self.sleep_time = _normalize_hhmm(self.sleep_time, "00:00")
         self.wake_time = _normalize_hhmm(self.wake_time, "07:00")
+        self.sleep_auto_wake_minutes = max(0, min(180, int(getattr(self, "sleep_auto_wake_minutes", 0) or 0)))
         self.memory_enabled = bool(self.memory_enabled)
         self.smart_memory_online = bool(self.smart_memory_online)
         self.dodge_distance_px = max(90, min(140, int(self.dodge_distance_px)))

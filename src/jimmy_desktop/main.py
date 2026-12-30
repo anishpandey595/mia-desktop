@@ -234,16 +234,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-check", action="store_true", help="Run headless self-check and exit")
     parser.add_argument("--brain-sim", action="store_true", help="Headlessly simulate 24h YukiBrain circadian/mood/proactive transitions and exit")
     parser.add_argument("--online", action="store_true", help="Include live online provider key check in --self-check")
-    parser.add_argument("--install-shortcut", action="store_true", help="Generate Yuki app icon and install Desktop + Start Menu shortcuts")
+    parser.add_argument("--install-shortcut", action="store_true", help="Generate Mia app icon and install Desktop + Start Menu shortcuts")
     parser.add_argument("--tray", action="store_true", help="Start hidden in tray + edge dock")
-    parser.add_argument("--visual-proof", action="store_true", help="Run live desktop Phase 1 visual sharpness proof")
-    parser.add_argument("--demo-dock-states", action="store_true", help="Render Phase 1 dock_states contact sheets")
-    parser.add_argument("--demo-phase2", action="store_true", help="Render Phase 2 character states, animation strip & live perch demo")
-    parser.add_argument("--demo-phase3", action="store_true", help="Render Phase 3 Studio contact sheets & live 5s drag interval check")
-    parser.add_argument("--demo-phase4", action="store_true", help="Render Phase 4 lip-sync, speech bubble, API vault & FSM plots")
-    parser.add_argument("--demo-phase5", action="store_true", help="Render Phase 5 scanner ring, Privacy Shield, camera dots & 60s guard timeline")
-    parser.add_argument("--demo-phase6", action="store_true", help="Render Phase 6 Guide Mode, Act Dry-Run, Confirmation Dialog & Visual Regression")
-    parser.add_argument("--perf-scenario", default="", help="Internal scenario hook for scripts/perf_probe.py")
+    parser.add_argument("--perf-scenario", default="", help="Internal scenario hook for performance probing")
     args = parser.parse_args(argv)
 
     if args.version:
@@ -288,60 +281,6 @@ def main(argv: list[str] | None = None) -> int:
 
     from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-    if args.demo_dock_states:
-        _app = QApplication.instance() or QApplication(sys.argv)
-        from jimmy_desktop.ui.phase1_visual_proof import render_dock_states_sheet
-
-        paths_out = render_dock_states_sheet()
-        for p in paths_out:
-            print(f"DOCK_SHEET: {p}")
-        return 0
-
-    if args.demo_phase2:
-        _app = QApplication.instance() or QApplication(sys.argv)
-        from jimmy_desktop.ui.phase2_visual_proof import run_phase2_visual_proof
-
-        paths_out = run_phase2_visual_proof()
-        for p in paths_out:
-            print(f"PHASE2_ARTIFACT: {p}")
-        return 0
-
-    if args.demo_phase3:
-        _app = QApplication.instance() or QApplication(sys.argv)
-        from jimmy_desktop.ui.phase3_visual_proof import run_phase3_visual_proof
-
-        ok, paths_out = run_phase3_visual_proof()
-        for p in paths_out:
-            print(f"PHASE3_ARTIFACT: {p}")
-        return 0 if ok else 1
-
-    if args.demo_phase4:
-        _app = QApplication.instance() or QApplication(sys.argv)
-        from jimmy_desktop.ui.phase4_visual_proof import run_phase4_visual_proof
-
-        paths_out = run_phase4_visual_proof()
-        for p in paths_out:
-            print(f"PHASE4_ARTIFACT: {p}")
-        return 0
-
-    if args.demo_phase5:
-        _app = QApplication.instance() or QApplication(sys.argv)
-        from jimmy_desktop.ui.phase5_visual_proof import run_phase5_visual_proof
-
-        paths_out = run_phase5_visual_proof()
-        for p in paths_out:
-            print(f"PHASE5_ARTIFACT: {p}")
-        return 0
-
-    if args.demo_phase6:
-        _app = QApplication.instance() or QApplication(sys.argv)
-        from jimmy_desktop.ui.phase6_visual_proof import run_phase6_visual_proof
-
-        paths_out = run_phase6_visual_proof()
-        for p in paths_out:
-            print(f"PHASE6_ARTIFACT: {p}")
-        return 0
-
     from jimmy_desktop.brain.router import LocalIntentRouter
     from jimmy_desktop.characters.manager import CharacterManager
     from jimmy_desktop.config import (
@@ -372,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     enable_native_faulthandler(paths.root)
     install_rotating_logging(paths.root / "logs")
     install_global_exception_hooks()
-    skip_mutex = bool(args.visual_proof or args.perf_scenario)
+    skip_mutex = bool(args.perf_scenario)
     guard = SingleInstanceGuard()
     if not skip_mutex:
         acquired, _reason = guard.acquire_or_replace(
@@ -473,6 +412,10 @@ def main(argv: list[str] | None = None) -> int:
             rects.append(sw.geometry())
         return rects
 
+    # Guaranteed visible startup: never boot hidden in persisted SLEEP from a previous session
+    if not args.tray and not args.perf_scenario and state_bus.behavior == "SLEEP":
+        state_bus.set_behavior("FREE_ROAM")
+
     # Fast-path first paint (<3s): show Mia OverlayWindow BEFORE heavy imports (requests/numpy/qfluentwidgets/Dock/Tray/Voice)!
     overlay = OverlayWindow(
         settings,
@@ -487,11 +430,10 @@ def main(argv: list[str] | None = None) -> int:
             else (dock_holder["dock"].handle_window.geometry() if dock_holder["dock"] is not None else None)
         ),
         avoid_windows_provider=_avoid_windows_rects,
-        enable_win_events=not bool(args.visual_proof or args.perf_scenario),
+        enable_win_events=not bool(args.perf_scenario),
     )
-    if not args.tray and not args.visual_proof and not args.perf_scenario and state_bus.behavior != "SLEEP":
-        overlay.show()
-        app.processEvents()
+    # Defer showing OverlayWindow until just before app.exec() so Mia never paints frozen for 2-3s
+    # while post-startup services import synchronously on the GUI thread.
 
     # Post-first-paint imports & non-visible service wiring
     app_icon = load_app_qicon()
@@ -635,19 +577,11 @@ def main(argv: list[str] | None = None) -> int:
 
             def _on_ball_hit(outcome: str, _x: float, _y: float) -> None:
                 reply = overlay.trigger_magic_ball_reaction(outcome)
-                if state_bus.voice_on and voice_engine is not None:
-                    try:
-                        voice_engine.speak(reply, voice_id=settings.voice_id)
-                    except Exception:
-                        pass
+                _speak_if_voice_on(reply)
 
             def _on_wand_poked(_x: float, _y: float) -> None:
                 reply = overlay.trigger_wand_poke_reaction()
-                if state_bus.voice_on and voice_engine is not None:
-                    try:
-                        voice_engine.speak(reply, voice_id=settings.voice_id)
-                    except Exception:
-                        pass
+                _speak_if_voice_on(reply)
 
             fx.magic_ball_hit.connect(_on_ball_hit)
             fx.wand_poked.connect(_on_wand_poked)
@@ -688,11 +622,7 @@ def main(argv: list[str] | None = None) -> int:
 
         def _on_wave(kind: str) -> None:
             reply = overlay.trigger_magic_wave(kind)
-            if state_bus.voice_on and voice_engine is not None:
-                try:
-                    voice_engine.speak(reply, voice_id=settings.voice_id)
-                except Exception:
-                    pass
+            _speak_if_voice_on(reply)
 
         gw.wave_detected.connect(_on_wave)
         gw.magic_ball_update.connect(fx.on_magic_ball_update)
@@ -710,11 +640,7 @@ def main(argv: list[str] | None = None) -> int:
             fx.spawn_test_wand_poke(overlay.geometry())
         elif action == "wave_hi":
             reply = overlay.trigger_magic_wave("hi")
-            if state_bus.voice_on and voice_engine is not None:
-                try:
-                    voice_engine.speak(reply, voice_id=settings.voice_id)
-                except Exception:
-                    pass
+            _speak_if_voice_on(reply)
 
     state_bus.camera_gestures_changed.connect(_set_gestures_enabled)
     overlay.magic_fx_test_requested.connect(_handle_magic_fx_test)
@@ -789,9 +715,9 @@ def main(argv: list[str] | None = None) -> int:
             self.exclude_rects = exclude_rects or []
 
         def run(self) -> None:
-            from jimmy_desktop.brain.local_replies import resolve_chat_reply
+            from jimmy_desktop.brain.command_router import is_explicit_screen_vision_request
 
-            if self.vision_mode in ("guide", "act"):
+            if self.vision_mode in ("guide", "act") and is_explicit_screen_vision_request(self.text):
                 try:
                     from jimmy_desktop.vision.screen_agent import (
                         capture_screen_image,
@@ -816,20 +742,26 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as exc:
                     self.sig.done.emit(enforce_hinglish_only(f"Vision error: {exc}"))
                     return
-            char_name = char_mgr.get_speaker_name(state_bus.active_character)
-            _kind, reply_txt, _dec = resolve_chat_reply(
-                self.text,
-                router=router,
-                llm_client=llm,
-                local_engine=local_reply_engine,
-                char_name=char_name,
-                char_id=state_bus.active_character,
-                smart_replies_online=state_bus.smart_replies_online,
-                long_term_memory=long_term_memory,
-            )
+            char_id = state_bus.active_character or "cutiepie"
+            char_name = char_mgr.get_speaker_name(char_id)
+            long_term_memory.record_turn_async(char_id, "user", self.text, extract_facts=True)
+            reply_txt = ""
+            if state_bus.smart_replies_online and not all_providers_unavailable(llm):
+                try:
+                    res = llm.chat(self.text)
+                    reply_txt = enforce_hinglish_only(getattr(res, "text", str(res)), fallback="")
+                except Exception:
+                    reply_txt = ""
+            if not reply_txt:
+                reply_txt = local_reply_engine.fallback_reply(
+                    char_name=char_name,
+                    reason="smart_replies_off" if not state_bus.smart_replies_online else "offline",
+                )
+            long_term_memory.record_turn_async(char_id, "assistant", reply_txt, extract_facts=False)
             self.sig.done.emit(enforce_hinglish_only(reply_txt))
 
-    from jimmy_desktop.brain.local_replies import LocalReplyEngine, all_providers_unavailable, is_action_intent
+    from jimmy_desktop.brain.command_router import AudioOutputCoordinator, UnifiedCommandRouter
+    from jimmy_desktop.brain.local_replies import LocalReplyEngine, all_providers_unavailable
 
     local_reply_engine = LocalReplyEngine()
     chat_sig = _ChatSig()
@@ -846,7 +778,7 @@ def main(argv: list[str] | None = None) -> int:
 
     chat_sig.tts_reveal.connect(_on_tts_reveal_ready)
 
-    def _speak_if_voice_on(reply_text: str, reveal_fn: object = None) -> None:
+    def _raw_speak_standard(reply_text: str, reveal_fn: object = None) -> None:
         if not state_bus.voice_on or not reply_text:
             if callable(reveal_fn):
                 reveal_fn()
@@ -859,6 +791,19 @@ def main(argv: list[str] | None = None) -> int:
             _TtsRunnable(voice_engine, reply_text, req_id=req_id, reveal_sig=chat_sig.tts_reveal)
         )
 
+    audio_coordinator = AudioOutputCoordinator(
+        voice_engine_mode_getter=lambda: state_bus.voice_engine_mode,
+        has_gemini_key_getter=lambda: vault.has_key("gemini"),
+        standard_speak_fn=_raw_speak_standard,
+    )
+
+    def _speak_if_voice_on(reply_text: str, reveal_fn: object = None) -> None:
+        if not state_bus.voice_on or not reply_text:
+            if callable(reveal_fn):
+                reveal_fn()
+            return
+        audio_coordinator.speak_standard(reply_text, reveal_fn=reveal_fn if callable(reveal_fn) else None)
+
     _speak_if_voice_on.supports_deferred_reveal = True  # type: ignore[attr-defined]
     overlay.actions.set_tts_callback(_speak_if_voice_on)
 
@@ -869,48 +814,21 @@ def main(argv: list[str] | None = None) -> int:
             return
         overlay.actions.dispatch(clean_pose, speak_tts=False, show_feedback=False)
 
-    def _on_hud_or_studio_command(txt: str) -> None:
+    unified_router_holder: dict[str, UnifiedCommandRouter | None] = {"router": None}
+
+    def _dispatch_unified_text(txt: str, *, entrypoint: str) -> None:
         clean = enforce_hinglish_only((txt or "").strip(), fallback="")
         if not clean:
             return
         memory_triage.enqueue(clean, character=state_bus.active_character or "cutiepie")
         if brain_holder["brain"] is not None:
             brain_holder["brain"].record_interaction("chat", persist=True)  # type: ignore[attr-defined]
-        dec = router.route(clean, log_sample=True)
-        if is_action_intent(dec.intent):
-            overlay.actions.dispatch(dec.intent, dec.params, raw_text=clean, speak_tts=True, show_feedback=True)
-            return
-        char_id = state_bus.active_character or "cutiepie"
-        char_name = char_mgr.get_speaker_name(char_id)
-        local_hit = local_reply_engine.match_chat(
-            clean,
-            char_name=char_name,
-            long_term_memory=long_term_memory,
-            char_id=char_id,
-        )
-        if local_hit is not None:
-            long_term_memory.record_turn_async(char_id, "user", clean, extract_facts=False)
-            long_term_memory.record_turn_async(char_id, "assistant", local_hit, extract_facts=False)
-            _speak_if_voice_on(
-                local_hit,
-                reveal_fn=lambda r=local_hit, c=clean: _reveal_synced_reply(r, user_text=c),
-            )
-            return
-        if not state_bus.smart_replies_online or all_providers_unavailable(llm):
-            long_term_memory.record_turn_async(char_id, "user", clean, extract_facts=True)
-            fb = local_reply_engine.fallback_reply(
-                char_name=char_name,
-                reason="smart_replies_off" if not state_bus.smart_replies_online else "offline",
-            )
-            long_term_memory.record_turn_async(char_id, "assistant", fb, extract_facts=False)
-            _speak_if_voice_on(
-                fb,
-                reveal_fn=lambda r=fb, c=clean: _reveal_synced_reply(r, user_text=c),
-            )
-            return
-        QThreadPool.globalInstance().start(
-            _ChatJob(clean, chat_sig, vision_mode=state_bus.vision_mode, exclude_rects=_jimmy_exclude_rects())
-        )
+        ur = unified_router_holder.get("router")
+        if ur is not None:
+            ur.route_text(clean, entrypoint=entrypoint)
+
+    def _on_hud_or_studio_command(txt: str) -> None:
+        _dispatch_unified_text(txt, entrypoint="studio_chat")
 
     def _log_agent_step(line: str) -> None:
         state_bus._record("vision_agent", line)
@@ -990,48 +908,7 @@ def main(argv: list[str] | None = None) -> int:
     chat_sig.vision_plan.connect(_on_vision_plan)
     dock.chat_card._auto_phase1_note = False
     def _on_quick_chat_submitted(txt: str) -> None:
-        clean = enforce_hinglish_only((txt or "").strip(), fallback="")
-        if not clean:
-            return
-        memory_triage.enqueue(clean, character=state_bus.active_character or "cutiepie")
-        if brain_holder["brain"] is not None:
-            brain_holder["brain"].record_interaction("chat", persist=True)  # type: ignore[attr-defined]
-        dec = router.route(clean, log_sample=True)
-        if is_action_intent(dec.intent):
-            res = overlay.actions.dispatch(dec.intent, dec.params, raw_text=clean, speak_tts=True, show_feedback=True)
-            dock.chat_card.set_reply(res.reply)
-            return
-        char_id = state_bus.active_character or "cutiepie"
-        char_name = char_mgr.get_speaker_name(char_id)
-        local_hit = local_reply_engine.match_chat(
-            clean,
-            char_name=char_name,
-            long_term_memory=long_term_memory,
-            char_id=char_id,
-        )
-        if local_hit is not None and state_bus.vision_mode == "off":
-            long_term_memory.record_turn_async(char_id, "user", clean, extract_facts=False)
-            long_term_memory.record_turn_async(char_id, "assistant", local_hit, extract_facts=False)
-            _speak_if_voice_on(
-                local_hit,
-                reveal_fn=lambda r=local_hit, c=clean: _reveal_synced_reply(r, user_text=c, update_chat_card=True),
-            )
-            return
-        if state_bus.vision_mode == "off" and (not state_bus.smart_replies_online or all_providers_unavailable(llm)):
-            long_term_memory.record_turn_async(char_id, "user", clean, extract_facts=True)
-            fb = local_reply_engine.fallback_reply(
-                char_name=char_name,
-                reason="smart_replies_off" if not state_bus.smart_replies_online else "offline",
-            )
-            long_term_memory.record_turn_async(char_id, "assistant", fb, extract_facts=False)
-            _speak_if_voice_on(
-                fb,
-                reveal_fn=lambda r=fb, c=clean: _reveal_synced_reply(r, user_text=c, update_chat_card=True),
-            )
-            return
-        QThreadPool.globalInstance().start(
-            _ChatJob(clean, chat_sig, vision_mode=state_bus.vision_mode, exclude_rects=_jimmy_exclude_rects())
-        )
+        _dispatch_unified_text(txt, entrypoint="quick_chat")
 
     dock.quick_chat_submitted.connect(_on_quick_chat_submitted)
 
@@ -1059,7 +936,7 @@ def main(argv: list[str] | None = None) -> int:
         on_error=voice_bridge.error.emit,
         on_command=voice_bridge.command.emit,
         on_latency_trace=voice_bridge.latency_trace.emit,
-        enable_ptt_hotkey=not bool(args.visual_proof or args.perf_scenario),
+        enable_ptt_hotkey=not bool(args.perf_scenario),
         smart_replies_online_getter=lambda: state_bus.smart_replies_online,
         char_name_getter=lambda: char_mgr.get_speaker_name(state_bus.active_character),
         char_id_getter=lambda: state_bus.active_character,
@@ -1080,6 +957,9 @@ def main(argv: list[str] | None = None) -> int:
             state_bus.emit_command_feedback(user_text, safe_r)
 
     def _on_voice_activity(act: str) -> None:
+        # Never let a late queued "speaking"/"listening" tick re-open HUD after entering locked SLEEP with Mic OFF
+        if not state_bus.voice_on and state_bus.behavior == "SLEEP" and act in ("listening", "thinking", "speaking"):
+            return
         state_bus.set_voice_activity(act)
         overlay.is_speaking = act == "speaking"
         if act == "thinking":
@@ -1126,8 +1006,6 @@ def main(argv: list[str] | None = None) -> int:
         state_bus.set_assistant_reply("")
         state_bus.set_user_transcript(t)
         memory_triage.enqueue(t, character=state_bus.active_character or "cutiepie")
-        if _try_handle_number_overlay_command(t):
-            return
         # Ensure explicit pose commands (sleep/wake/stand/sit/walk/wave) apply without double-firing
         if _live_turn_pose_fired[0] is None:
             if not _dispatch_live_pose_if_explicit(t, allow_wave=True):
@@ -1142,8 +1020,11 @@ def main(argv: list[str] | None = None) -> int:
         safe_t = enforce_hinglish_only(t or "", fallback="")
         if safe_t:
             subtitle_hud.set_transcript(safe_t)
-            # Trigger sleep/wake/stand/sit/walk immediately on GUI thread before Mia replies verbally
-            _dispatch_live_pose_if_explicit(safe_t, allow_wave=False)
+            # Trigger wake/stand/sit/walk immediately; defer 'sleep' until Mia finishes goodnight via _on_gemini_live_standby
+            from jimmy_desktop.core.motion_engine import detect_pose_command
+
+            if detect_pose_command(safe_t) != "sleep":
+                _dispatch_live_pose_if_explicit(safe_t, allow_wave=False)
 
     def _on_live_reply_partial(r: str) -> None:
         # Stream live partial Mia text ONLY to HUD + speech bubble (logged once on turnComplete/interrupted)
@@ -1156,7 +1037,12 @@ def main(argv: list[str] | None = None) -> int:
     voice_bridge.rms.connect(state_bus.set_audio_rms)
     voice_bridge.transcript.connect(_on_voice_transcript)
     voice_bridge.transcript_partial.connect(_on_live_transcript_partial)
-    voice_bridge.reply.connect(lambda r: _reveal_synced_reply(r))
+    def _on_voice_final_reply(r: str) -> None:
+        _reveal_synced_reply(r)
+        if not state_bus.voice_on and r:
+            subtitle_hud.show_command_feedback(state_bus.user_transcript, r, duration_ms=5000)
+
+    voice_bridge.reply.connect(_on_voice_final_reply)
     voice_bridge.reply_partial.connect(_on_live_reply_partial)
     voice_bridge.status.connect(state_bus.set_voice_status)
     voice_bridge.error.connect(_on_voice_error)
@@ -1225,18 +1111,12 @@ def main(argv: list[str] | None = None) -> int:
         if not state_bus.voice_on:
             state_bus.set_voice_on(True)
 
-    # Phase 3/A2 Jiwa-Grade DesktopExecutor + VisionOverlay (240ms click-pulse & Show Numbers)
+    # Phase 3/A2 Jiwa-Grade DesktopExecutor + VisionOverlay (240ms click-pulse feedback)
     import threading as _threading
-    from jimmy_desktop.ui.vision_overlay import (
-        NumberOverlayController,
-        VisionOverlayController,
-        is_show_numbers_phrase,
-        parse_click_number_phrase,
-    )
+    from jimmy_desktop.ui.vision_overlay import VisionOverlayController
     from jimmy_desktop.vision.desktop_executor import DesktopExecutor
 
     vision_overlay = VisionOverlayController()
-    number_overlay = NumberOverlayController(overlay_sink=vision_overlay)
 
     class _DesktopConfirmBridge(QObject):
         ask = Signal(str, str, bool, object)
@@ -1270,25 +1150,10 @@ def main(argv: list[str] | None = None) -> int:
         takeover_mode_getter=lambda: state_bus.pointer_takeover_mode,
         confirm_fn=_desktop_confirm_threadsafe,
         vision_overlay=vision_overlay,
-        number_overlay=number_overlay,
         step_logger=_log_agent_step,
-        enable_esc_hook=not bool(args.visual_proof or args.perf_scenario),
+        slow_motion=False,
+        enable_esc_hook=not bool(args.perf_scenario),
     )
-
-    def _try_handle_number_overlay_command(text: str) -> bool:
-        if is_show_numbers_phrase(text):
-            badges = number_overlay.show_numbers()
-            state_bus.set_voice_status(f"Showing {len(badges)} numbered controls (20s)")
-            return True
-        num = parse_click_number_phrase(text)
-        if num is not None and number_overlay.is_active:
-            try:
-                number_overlay.click_number(num, desktop_executor=desktop_executor)
-                state_bus.set_voice_status(f"Clicked #{num}")
-            except Exception as exc:
-                state_bus.set_voice_status(enforce_hinglish_only(str(exc)))
-            return True
-        return False
 
     # Lazy Gemini Live (BidiGenerateContent) controller — zero threads/sockets until voice_engine_mode=='gemini_live'
     from jimmy_desktop.voice.gemini_live import (
@@ -1327,9 +1192,22 @@ def main(argv: list[str] | None = None) -> int:
         fallback = Signal(str)
         standby = Signal(str)
 
+    def _on_gemini_live_standby(reason: str) -> None:
+        overlay.is_speaking = False
+        if reason == "sleep_command":
+            overlay.actions.dispatch("sleep", speak_tts=False, show_feedback=False)
+        if state_bus.voice_on:
+            state_bus.set_voice_on(False)
+        else:
+            gemini_live_ctrl.stop()
+        # Always guarantee SPEAKING is cleared and HUD is reset/hidden on standby or sleep
+        state_bus.set_voice_activity("off")
+        overlay.clear_bubble()
+        subtitle_hud.reset_and_hide()
+
     live_bridge = _LiveBridge()
     live_bridge.fallback.connect(_on_gemini_live_fallback)
-    live_bridge.standby.connect(lambda _reason: state_bus.set_voice_on(False) if state_bus.voice_on else None)
+    live_bridge.standby.connect(_on_gemini_live_standby)
 
     gemini_live_ctrl = GeminiLiveController(
         api_key_getter=lambda: vault.get_key_safe("gemini"),
@@ -1350,30 +1228,136 @@ def main(argv: list[str] | None = None) -> int:
         long_term_memory=long_term_memory,
         on_memory_saved=lambda _f: data_refresh_bridge.memories_updated.emit(),
         on_reminder_saved=lambda _r: data_refresh_bridge.reminders_updated.emit(),
+        on_before_audio=audio_coordinator.prepare_for_gemini_live,
+        on_text_fallback=lambda q_txt: _on_unified_online_llm(q_txt, "gemini_live_fallback"),
         screen_vision_getter=lambda: state_bus.vision_mode in ("guide", "act"),
         echo_guard_getter=lambda: state_bus.live_echo_guard,
         media_auto_duck_getter=lambda: getattr(settings, "media_auto_duck", False),
         user_exact_name_getter=lambda: read_user_exact_name(paths.memory_dir / "user_profile.md"),
     )
 
-    # Lazy Floating Command Bar (Ctrl+Space toggle, Double-Esc hide, routes to Gemini Live / router)
+    audio_coordinator.bind(
+        gemini_live_ctrl=gemini_live_ctrl,
+        voice_engine=voice_engine,
+        voice_ctrl=voice_ctrl,
+    )
+
+    def _on_unified_local_action(intent: str, params: dict, raw_text: str, speak_local: bool, entrypoint: str) -> str:
+        res = overlay.actions.dispatch(intent, params, raw_text=raw_text, speak_tts=speak_local, show_feedback=True)
+        if entrypoint == "quick_chat":
+            dock.chat_card.set_reply(res.reply)
+        return res.reply
+
+    def _on_unified_online_llm(clean: str, _entrypoint: str) -> None:
+        QThreadPool.globalInstance().start(
+            _ChatJob(clean, chat_sig, vision_mode=state_bus.vision_mode, exclude_rects=_jimmy_exclude_rects())
+        )
+
+    def _on_unified_offline_reply(reply_txt: str, user_text: str, entrypoint: str) -> None:
+        _speak_if_voice_on(
+            reply_txt,
+            reveal_fn=lambda r=reply_txt, c=user_text, ep=entrypoint: _reveal_synced_reply(
+                r, user_text=c, update_chat_card=(ep == "quick_chat")
+            ),
+        )
+
+    def _on_gemini_live_auto_wake() -> None:
+        # Boost out of EcoQoS before WebSocket handshake so connect completes in ~2s on low-end CPUs
+        set_process_eco_mode(idle=False, enabled=bool(settings.low_priority_mode))
+        # Show live response HUD immediately without leaving physical mic stuck open if user didn't turn Mic ON
+        if state_bus.voice_on:
+            state_bus.set_voice_status("Listening...")
+        else:
+            state_bus.set_voice_status("Asking Mia...")
+            subtitle_hud.set_status("Asking Mia...")
+            if not subtitle_hud.isVisible():
+                subtitle_hud.show()
+
+    # Optional sleep_auto_wake_minutes timer (0 = stay asleep until manual wake; >0 = auto-wake into FREE_ROAM)
+    from PySide6.QtCore import QTimer as _SleepAutoWakeTimer
+
+    sleep_auto_wake_timer = _SleepAutoWakeTimer(overlay)
+    sleep_auto_wake_timer.setSingleShot(True)
+
+    def _on_sleep_auto_wake_timeout() -> None:
+        if state_bus.behavior == "SLEEP" or (
+            overlay.cutiepie_motion is not None and getattr(overlay.cutiepie_motion, "manual_sleep_locked", False)
+        ):
+            overlay.actions.dispatch("wake", speak_tts=False, show_feedback=False)
+
+    sleep_auto_wake_timer.timeout.connect(_on_sleep_auto_wake_timeout)
+
+    def _sync_sleep_auto_wake_timer(beh: str) -> None:
+        sleep_auto_wake_timer.stop()
+        mins = max(0, int(getattr(settings, "sleep_auto_wake_minutes", 0) or 0))
+        if beh == "SLEEP" and mins > 0:
+            sleep_auto_wake_timer.start(mins * 60_000)
+
+    state_bus.behavior_changed.connect(_sync_sleep_auto_wake_timer)
+
+    def _on_wake_from_locked_sleep() -> None:
+        sleep_auto_wake_timer.stop()
+        if overlay.cutiepie_motion is not None and getattr(overlay.cutiepie_motion, "manual_sleep_locked", False):
+            overlay.actions.dispatch("wake", speak_tts=False, show_feedback=False)
+
+    unified_router = UnifiedCommandRouter(
+        router=router,
+        llm_client=llm,
+        local_engine=local_reply_engine,
+        audio_coordinator=audio_coordinator,
+        gemini_live_ctrl=gemini_live_ctrl,
+        voice_engine_mode_getter=lambda: state_bus.voice_engine_mode,
+        has_gemini_key_getter=lambda: vault.has_key("gemini"),
+        has_any_api_key_getter=lambda: bool(vault.ordered_available_providers(llm.provider_priority)),
+        smart_replies_online_getter=lambda: state_bus.smart_replies_online,
+        vision_mode_getter=lambda: state_bus.vision_mode,
+        char_name_getter=lambda: char_mgr.get_speaker_name(state_bus.active_character or "cutiepie"),
+        char_id_getter=lambda: state_bus.active_character or "cutiepie",
+        long_term_memory=long_term_memory,
+        on_local_action=_on_unified_local_action,
+        on_visual_wave=lambda: overlay.actions.dispatch("wave", speak_tts=False, show_feedback=False),
+        on_online_llm=_on_unified_online_llm,
+        on_offline_reply=_on_unified_offline_reply,
+        on_no_key_hint=lambda hint: (dock.show_toast(hint), subtitle_hud.set_status(hint)),
+        on_gemini_live_waking=_on_gemini_live_auto_wake,
+        on_wake_from_sleep=_on_wake_from_locked_sleep,
+        mic_is_on_getter=lambda: bool(state_bus.voice_on),
+    )
+    unified_router_holder["router"] = unified_router
+
+    # Lazy Floating Command Bar (Ctrl+Space toggle, Double-Esc hide, routes through UnifiedCommandRouter)
     floating_bar_holder: dict[str, object] = {"bar": None}
 
     def _on_floating_bar_submit(cmd_text: str) -> None:
-        if _try_handle_number_overlay_command(cmd_text):
+        clean = enforce_hinglish_only((cmd_text or "").strip(), fallback="")
+        if not clean:
             return
+        memory_triage.enqueue(clean, character=state_bus.active_character or "cutiepie")
+        if brain_holder["brain"] is not None:
+            brain_holder["brain"].record_interaction("chat", persist=True)  # type: ignore[attr-defined]
         from jimmy_desktop.ui.floating_bar import dispatch_floating_command
 
         dispatch_floating_command(
-            cmd_text,
+            clean,
             gemini_live_ctrl=gemini_live_ctrl,
             fallback_submit=_on_hud_or_studio_command,
+            unified_router=unified_router,
         )
 
     def _on_floating_bar_stop() -> None:
         gemini_live_ctrl.barge_in()
-        voice_ctrl.cancel_playback()
+        audio_coordinator.cancel_standard_tts()
         desktop_executor.kill_switch.trigger()
+        if not state_bus.voice_on:
+            gemini_live_ctrl.stop()
+            state_bus.set_voice_activity("off")
+            subtitle_hud.reset_and_hide()
+
+    def _on_floating_bar_hidden() -> None:
+        # Keep warm text-only Gemini Live session persistent across multi-turn chat;
+        # tear down ONLY on explicit Stop, "go to sleep", Mic ON transition, or 180s idle timeout.
+        if not state_bus.voice_on and state_bus.voice_activity in ("off", "idle"):
+            subtitle_hud.collapse(animate=True)
 
     def _ensure_floating_bar():
         bar = floating_bar_holder.get("bar")
@@ -1384,6 +1368,7 @@ def main(argv: list[str] | None = None) -> int:
                 on_submit=_on_floating_bar_submit,
                 on_stop=_on_floating_bar_stop,
                 on_mic_toggle=lambda: state_bus.set_voice_on(not state_bus.voice_on),
+                on_hide=_on_floating_bar_hidden,
             )
             bar.set_mic_active(bool(state_bus.voice_on))
             state_bus.voice_on_changed.connect(bar.set_mic_active)
@@ -1398,6 +1383,7 @@ def main(argv: list[str] | None = None) -> int:
             bar.toggle_bar()  # type: ignore[attr-defined]
         elif not want and bar.isVisible():
             bar.hide()  # type: ignore[attr-defined]
+            _on_floating_bar_hidden()
 
     def _toggle_floating_bar() -> None:
         bar = _ensure_floating_bar()
@@ -1413,8 +1399,7 @@ def main(argv: list[str] | None = None) -> int:
     def _on_wake_stop_triggered() -> None:
         play_chime("stop", enabled=True)
         gemini_live_ctrl.barge_in()
-        voice_ctrl.cancel_playback()
-        voice_engine.stop_playback()
+        audio_coordinator.cancel_standard_tts()
         if state_bus.voice_on and state_bus.wake_word_enabled:
             state_bus.set_voice_on(False)
 
@@ -1432,7 +1417,7 @@ def main(argv: list[str] | None = None) -> int:
     wake_bridge.error_triggered.connect(lambda msg: dock.show_toast(msg))
 
     def _sync_wake_word(on: bool) -> None:
-        if args.visual_proof or args.perf_scenario:
+        if args.perf_scenario:
             return
         if on:
             subtitle_hud.set_status("Wake word active — 'Hey Mia' bolo!")
@@ -1445,19 +1430,36 @@ def main(argv: list[str] | None = None) -> int:
     state_bus.wake_word_enabled_changed.connect(_sync_wake_word)
 
     def _sync_voice_loop(on: bool) -> None:
-        if args.visual_proof or args.perf_scenario:
+        if args.perf_scenario:
             return
+        import time as _time
         from jimmy_desktop.voice.stt_tts import DEFAULT_WARM_LOCAL_REPLIES
 
         voice_engine.voice_id = settings.voice_id
         if on:
+            # Boost out of EcoQoS immediately so WebSocket + audio init never throttle on i3-5005U
+            set_process_eco_mode(idle=False, enabled=bool(settings.low_priority_mode))
+            # Single Mic ON coordinator: clear sleep lock, old speech bubble & stale HUD text, pause wake word first
+            _on_wake_from_locked_sleep()
+            overlay.clear_bubble()
+            subtitle_hud.clear_transient_text()
+            was_wake_active = bool(wake_ctrl.running)
             wake_ctrl.pause_for_voice()
+            if was_wake_active:
+                _time.sleep(0.20)
             # Direct listen / wake-triggered speech must NEVER be dropped by name gate
             voice_ctrl.set_bypass_name_gate(True)
             if state_bus.voice_engine_mode == "gemini_live":
                 # Strict mutual exclusion: STOP Standard STT completely when Gemini Live is selected
                 voice_ctrl.set_enabled(False)
-                if not gemini_live_ctrl.start():
+                state_bus.set_voice_status("Connecting Gemini Live...")
+                # Always upgrade a text-only (mic_enabled=False) session to real 16 kHz mic capture
+                started = (
+                    gemini_live_ctrl.enable_live_mic()
+                    if (gemini_live_ctrl.running and not gemini_live_ctrl.is_mic_enabled)
+                    else gemini_live_ctrl.start(mic_enabled=True)
+                )
+                if not started:
                     state_bus.set_voice_activity("off")
             else:
                 gemini_live_ctrl.stop()
@@ -1468,16 +1470,19 @@ def main(argv: list[str] | None = None) -> int:
             gemini_live_ctrl.stop()
             voice_ctrl.set_enabled(False)
             voice_ctrl.set_bypass_name_gate(False)
+            state_bus.set_voice_activity("off")
+            overlay.clear_bubble()
+            subtitle_hud.reset_and_hide()
             # Session-end cleanup: flush durable fact triage, then clear ephemeral in-memory session buffer
             try:
                 memory_triage.flush(timeout=0.5)
                 long_term_memory.end_session()
             except Exception:
                 pass
-            wake_ctrl.resume_after_voice(900)
+            wake_ctrl.resume_after_voice(500)
 
     def _on_voice_engine_mode_switched(mode: str) -> None:
-        if args.visual_proof or args.perf_scenario:
+        if args.perf_scenario:
             return
         settings.voice_engine_explicit = True
         save_settings(settings, paths.settings_json)
@@ -1495,9 +1500,10 @@ def main(argv: list[str] | None = None) -> int:
 
     state_bus.voice_on_changed.connect(_sync_voice_loop)
     overlay.mic_requested.connect(lambda: state_bus.set_voice_on(not state_bus.voice_on))
-    if settings.voice_on and not args.visual_proof and not args.perf_scenario:
-        _sync_voice_loop(True)
-    if settings.wake_word_enabled and not args.visual_proof and not args.perf_scenario:
+    # Boot invariant: Active Mic listening ALWAYS starts OFF; local Wake Word ('Hey Mia'/'Hello Mia') starts ON
+    if state_bus.voice_on:
+        state_bus.set_voice_on(False)
+    if settings.wake_word_enabled and not args.perf_scenario:
         _sync_wake_word(True)
 
     def _sync_voice_for_char(cid: str) -> None:
@@ -1548,8 +1554,7 @@ def main(argv: list[str] | None = None) -> int:
     brain.add_listener(lambda _o: long_term_memory.maybe_checkpoint())
     llm.mood_prompt_provider = brain.llm_mood_hint
     overlay.attach_brain(brain, sleep_voice_sync=_sync_sleep_voice_mode)
-    if not args.visual_proof:
-        brain.start_qt_timer(overlay)
+    brain.start_qt_timer(overlay)
 
     # Tray Icon + SystemTrayMenu (fallback RoundMenu)
     tray = QSystemTrayIcon(app_icon, app)
@@ -1572,6 +1577,7 @@ def main(argv: list[str] | None = None) -> int:
             shutdown_state["ran"] = True
             _stop_gesture_worker()
             for cleanup_fn in (
+                lambda: sleep_auto_wake_timer.stop(),
                 lambda: reminder_manager.stop_qt_timer(),
                 lambda: memory_triage.flush(timeout=0.5),
                 lambda: memory_triage.stop(),
@@ -1579,7 +1585,6 @@ def main(argv: list[str] | None = None) -> int:
                 lambda: bar_hotkey_mgr.stop(),
                 lambda: floating_bar_holder["bar"].close() if floating_bar_holder.get("bar") is not None else None,
                 lambda: vision_overlay.clear_overlay(),
-                lambda: number_overlay.clear(),
             ):
                 try:
                     cleanup_fn()
@@ -1697,7 +1702,7 @@ def main(argv: list[str] | None = None) -> int:
                 if inner is not None and hasattr(inner, "widget") and hasattr(inner.widget(), "refresh_reminders"):
                     inner.widget().refresh_reminders()
 
-    if not args.visual_proof and not args.perf_scenario:
+    if not args.perf_scenario:
         reminder_manager.start_qt_timer(overlay, _on_reminder_due, interval_ms=10_000)
 
     def _toggle_dock_and_show_companion() -> None:
@@ -1707,8 +1712,14 @@ def main(argv: list[str] | None = None) -> int:
             overlay.show()
         dock.toggle_expand()
 
+    def _focus_existing_instance() -> None:
+        if state_bus.behavior == "SLEEP":
+            state_bus.set_behavior("FREE_ROAM")
+        overlay.ensure_visible_on_screen()
+        dock.set_expanded(True)
+
     hotkey_mgr.hotkey_triggered.connect(_toggle_dock_and_show_companion)
-    hotkey_mgr.focus_existing_requested.connect(lambda: dock.set_expanded(True))
+    hotkey_mgr.focus_existing_requested.connect(_focus_existing_instance)
     hotkey_mgr.quit_instance_requested.connect(_request_clean_shutdown)
     hotkey_mgr.work_area_changed.connect(overlay.reanchor_for_work_area_change)
     hotkey_mgr.taskbar_created.connect(overlay.reanchor_for_work_area_change)
@@ -1716,7 +1727,7 @@ def main(argv: list[str] | None = None) -> int:
     hotkey_mgr.registration_failed.connect(
         lambda msg: tray.showMessage("Mia Desktop Hotkey", msg, QSystemTrayIcon.MessageIcon.Warning, 3000)
     )
-    if not args.visual_proof and not args.perf_scenario:
+    if not args.perf_scenario:
         hotkey_mgr.start(app)
         bar_hotkey_mgr.start(app)
         if not skip_mutex:
@@ -1730,17 +1741,6 @@ def main(argv: list[str] | None = None) -> int:
     dock.quit_requested.connect(_request_clean_shutdown)
     overlay.quit_requested.connect(_request_clean_shutdown)
     app.aboutToQuit.connect(lambda: _perform_clean_shutdown(quit_app=False))
-
-    if args.visual_proof:
-        from jimmy_desktop.ui.phase1_visual_proof import run_live_visual_proof
-
-        ok, _rep = run_live_visual_proof(overlay, dock)
-        dock.close()
-        overlay.close()
-        if studio_holder["win"] is not None and hasattr(studio_holder["win"], "shutdown"):
-            studio_holder["win"].shutdown()
-        tray.hide()
-        return 0 if ok else 1
 
     if args.perf_scenario == "expanded-idle":
         overlay.show()
@@ -1830,8 +1830,8 @@ def main(argv: list[str] | None = None) -> int:
         agent_tm.timeout.connect(_tick_agent)
         agent_tm.start()
     else:
-        if not args.tray and state_bus.behavior != "SLEEP" and not overlay.isVisible():
-            overlay.show()
+        if not args.tray:
+            overlay.ensure_visible_on_screen()
         if settings.edge_dock_enabled:
             dock.snap_to_geometry(expanded=False)
 

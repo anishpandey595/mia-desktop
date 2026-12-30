@@ -8,6 +8,7 @@ Closes each tab via `human_path` -> re-probe -> click `X` -> 10-poll verify (nev
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from typing import Any, Callable
 
@@ -192,10 +193,335 @@ def close_browser_tabs(
     return True, enforce_hinglish_only(f"Closed {len(closed_names)} tabs."), len(closed_names)
 
 
+_DANGEROUS_URL_SCHEMES: tuple[str, ...] = (
+    "javascript:",
+    "file:",
+    "vbscript:",
+    "data:",
+    "about:",
+    "chrome:",
+    "edge:",
+)
+_DOMAIN_LIKE_RE = __import__("re").compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9\-]{1,63})+(?:[/:?#].*)?$"
+)
+
+
+def normalize_browser_url(raw: str) -> str:
+    """Validate and normalize a web URL; auto-prefix https:// for clean domains, block dangerous schemes."""
+    val = (raw or "").strip()
+    if not val or any(c in val for c in ("\r", "\n", "\t")):
+        raise ValueError("URL cannot be empty or contain control characters.")
+    low = val.lower()
+    for bad in _DANGEROUS_URL_SCHEMES:
+        if low.startswith(bad):
+            raise ValueError(f"Blocked unsafe URL scheme: {bad}")
+    if low.startswith(("http://", "https://")):
+        return val
+    if "://" in val:
+        raise ValueError("Only http:// and https:// URLs are allowed.")
+    if " " in val or not _DOMAIN_LIKE_RE.match(val):
+        raise ValueError(f"Invalid domain or URL: {val}")
+    return f"https://{val}"
+
+
+def build_google_search_url(query: str) -> str:
+    """Build a safe URL-encoded Google search URL for English or Hinglish queries."""
+    from urllib.parse import quote_plus
+
+    clean = (query or "").strip()
+    if not clean:
+        raise ValueError("Search query cannot be empty.")
+    return f"https://www.google.com/search?q={quote_plus(clean)}"
+
+
+BROWSER_ACTION_TYPES: frozenset[str] = frozenset(
+    {
+        "new_tab",
+        "open_url",
+        "google_search",
+        "switch_tab",
+        "list_tabs",
+        "close_tab",
+        "back",
+        "forward",
+        "refresh",
+        "reopen_tab",
+        "find_on_page",
+    }
+)
+
+
+_BROWSER_TITLE_TOKENS: tuple[str, ...] = ("google chrome", "microsoft edge", "brave", "mozilla firefox", " - chrome", " - edge", " - brave", " - firefox")
+_BROWSER_CLASS_NAMES: frozenset[str] = frozenset({"chrome_widgetwin_1", "mozillawindowclass"})
+
+
+def focus_running_browser_window(*, settle_sec: float = 0.12, sleep_fn: Callable[[float], None] | None = None) -> bool:
+    """Universally find, restore (if minimized), and focus any running Windows browser (Chrome/Edge/Brave/Firefox)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        u32 = ctypes.windll.user32
+        k32 = ctypes.windll.kernel32
+        sleep = sleep_fn or time.sleep
+
+        def _is_browser_hwnd(hwnd: int) -> bool:
+            if not hwnd or not u32.IsWindowVisible(hwnd):
+                return False
+            tlen = int(u32.GetWindowTextLengthW(hwnd) or 0)
+            if tlen <= 0:
+                return False
+            tbuf = ctypes.create_unicode_buffer(tlen + 1)
+            u32.GetWindowTextW(hwnd, tbuf, tlen + 1)
+            title_low = str(tbuf.value or "").strip().lower()
+            if not title_low:
+                return False
+            cbuf = ctypes.create_unicode_buffer(128)
+            u32.GetClassNameW(hwnd, cbuf, 128)
+            cls_low = str(cbuf.value or "").strip().lower()
+            return cls_low in _BROWSER_CLASS_NAMES and any(tok in title_low for tok in _BROWSER_TITLE_TOKENS)
+
+        fg_hwnd = int(u32.GetForegroundWindow() or 0)
+        if _is_browser_hwnd(fg_hwnd):
+            return True
+
+        found: list[int] = []
+        enum_proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            if _is_browser_hwnd(int(hwnd)):
+                found.append(int(hwnd))
+                return False
+            return True
+
+        u32.EnumWindows(enum_proc_t(_enum_cb), 0)
+        if not found:
+            return False
+
+        target = found[0]
+        SW_RESTORE = 9
+        if u32.IsIconic(target):
+            u32.ShowWindow(target, SW_RESTORE)
+        try:
+            u32.AllowSetForegroundWindow(0xFFFFFFFF)
+        except Exception:
+            pass
+
+        cur_tid = int(k32.GetCurrentThreadId())
+        fg_tid = int(u32.GetWindowThreadProcessId(fg_hwnd, None)) if fg_hwnd else 0
+        attached = False
+        if fg_tid and fg_tid != cur_tid:
+            attached = bool(u32.AttachThreadInput(fg_tid, cur_tid, True))
+        try:
+            u32.BringWindowToTop(target)
+            u32.SetForegroundWindow(target)
+        finally:
+            if attached:
+                u32.AttachThreadInput(fg_tid, cur_tid, False)
+
+        if settle_sec > 0:
+            sleep(settle_sec)
+        return int(u32.GetForegroundWindow() or 0) == target or _is_browser_hwnd(int(u32.GetForegroundWindow() or 0))
+    except Exception:
+        return False
+
+
+def execute_browser_action(
+    sub_action: str,
+    *,
+    url: str = "",
+    query: str = "",
+    title_contains: str = "",
+    new_tab: bool = False,
+    driver: Any = None,
+    tab_reader: Any = None,
+    opener: Callable[[str], Any] | None = None,
+    focus_browser_fn: Callable[[], bool] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> tuple[bool, str]:
+    """Universal Layer-0 browser fast-path across Chrome, Edge, Brave, and Firefox (zero blind '+' clicking)."""
+    import webbrowser
+    from jimmy_desktop.vision.win_input import Win32InputDriver
+
+    act = (sub_action or "").strip().lower()
+    if act not in BROWSER_ACTION_TYPES:
+        return False, enforce_hinglish_only(f"Unknown browser_action '{sub_action}'.")
+
+    sleep = sleep_fn or time.sleep
+    open_url_fn = opener or webbrowser.open
+
+    def _ensure_browser_focused() -> bool:
+        if callable(focus_browser_fn):
+            try:
+                return bool(focus_browser_fn())
+            except Exception:
+                return False
+        if isinstance(driver, Win32InputDriver) and sys.platform == "win32":
+            return focus_running_browser_window(settle_sec=0.12, sleep_fn=sleep)
+        return driver is not None
+
+    def _press(shortcut: str) -> None:
+        if driver is None:
+            return
+        if hasattr(driver, "press_shortcut"):
+            driver.press_shortcut(shortcut)
+        elif hasattr(driver, "press"):
+            driver.press(shortcut)
+
+    def _type(text: str) -> None:
+        if driver is None:
+            return
+        if hasattr(driver, "type_unicode_text"):
+            driver.type_unicode_text(text, char_delay_ms=4)
+        elif hasattr(driver, "type_text"):
+            driver.type_text(text)
+
+    if act == "new_tab":
+        focused = _ensure_browser_focused()
+        if url.strip():
+            norm = normalize_browser_url(url)
+            if focused and driver is not None:
+                _press("primary+t")
+                sleep(0.08)
+                _type(norm)
+                _press("enter")
+                return True, enforce_hinglish_only(f"Opened new tab at {norm}.")
+            open_url_fn(norm)
+            return True, enforce_hinglish_only(f"Opened {norm} in browser.")
+        if query.strip():
+            search_url = build_google_search_url(query)
+            if focused and driver is not None:
+                _press("primary+t")
+                sleep(0.08)
+                _type(search_url)
+                _press("enter")
+                return True, enforce_hinglish_only(f"Searched Google in new tab for '{query.strip()}'.")
+            open_url_fn(search_url)
+            return True, enforce_hinglish_only(f"Searched Google for '{query.strip()}'.")
+        if focused and driver is not None:
+            _press("primary+t")
+            return True, enforce_hinglish_only("Opened new browser tab.")
+        open_url_fn("https://www.google.com")
+        return True, enforce_hinglish_only("Opened browser.")
+
+    if act == "open_url":
+        norm = normalize_browser_url(url or query)
+        focused = _ensure_browser_focused()
+        if focused and driver is not None:
+            if new_tab:
+                _press("primary+t")
+                sleep(0.08)
+            else:
+                _press("primary+l")
+                sleep(0.05)
+            _type(norm)
+            _press("enter")
+            return True, enforce_hinglish_only(f"Navigated to {norm}.")
+        open_url_fn(norm)
+        return True, enforce_hinglish_only(f"Opened {norm} in browser.")
+
+    if act == "google_search":
+        q = (query or url).strip()
+        search_url = build_google_search_url(q)
+        focused = _ensure_browser_focused()
+        if focused and driver is not None:
+            _press("primary+t" if new_tab else "primary+l")
+            sleep(0.07)
+            _type(search_url)
+            _press("enter")
+            return True, enforce_hinglish_only(f"Searched Google for '{q}'.")
+        open_url_fn(search_url)
+        return True, enforce_hinglish_only(f"Searched Google for '{q}'.")
+
+    if act == "list_tabs":
+        if tab_reader is None:
+            return False, enforce_hinglish_only("Tab reader unavailable.")
+        _w, tabs = tab_reader.read_tabs(header_only=True)
+        if not tabs:
+            return False, enforce_hinglish_only("No open browser tabs detected.")
+        summary = ", ".join(f"{i+1}: {t.name}" for i, t in enumerate(tabs[:12]))
+        return True, enforce_hinglish_only(f"Open tabs: {summary}")
+
+    if act == "switch_tab":
+        _ensure_browser_focused()
+        needle = (title_contains or query or "").strip().lower()
+        if needle and tab_reader is not None:
+            _w, tabs = tab_reader.read_tabs(header_only=True)
+            hit = next((t for t in tabs if needle in (t.name or "").lower()), None)
+            if hit is not None and hit.header is not None and driver is not None:
+                driver.move(int(hit.header[0]), int(hit.header[1]))
+                driver.click("left", 1)
+                return True, enforce_hinglish_only(f"Switched to tab '{hit.name}'.")
+            return False, enforce_hinglish_only(f"Tab matching '{title_contains or query}' not found.")
+        _press("primary+tab")
+        return True, enforce_hinglish_only("Switched to next browser tab.")
+
+    if act == "close_tab":
+        _ensure_browser_focused()
+        needle = (title_contains or query or "").strip()
+        if needle and tab_reader is not None and driver is not None:
+            _w, tabs = tab_reader.read_tabs(header_only=True)
+            hit = next((t for t in tabs if needle.lower() in (t.name or "").lower()), None)
+            if hit is not None:
+                if hit.close is not None:
+                    driver.move(int(hit.close[0]), int(hit.close[1]))
+                    driver.click("left", 1)
+                    return True, enforce_hinglish_only(f"Closed tab '{hit.name}'.")
+                if hit.header is not None:
+                    driver.move(int(hit.header[0]), int(hit.header[1]))
+                    driver.click("left", 1)
+                    sleep(0.05)
+                    _press("primary+w")
+                    return True, enforce_hinglish_only(f"Closed tab '{hit.name}'.")
+            return False, enforce_hinglish_only(f"Tab matching '{needle}' not found.")
+        _press("primary+w")
+        return True, enforce_hinglish_only("Closed active browser tab.")
+
+    if act == "back":
+        _ensure_browser_focused()
+        _press("alt+left")
+        return True, enforce_hinglish_only("Navigated back.")
+
+    if act == "forward":
+        _ensure_browser_focused()
+        _press("alt+right")
+        return True, enforce_hinglish_only("Navigated forward.")
+
+    if act == "refresh":
+        _ensure_browser_focused()
+        _press("primary+r")
+        return True, enforce_hinglish_only("Refreshed browser tab.")
+
+    if act == "reopen_tab":
+        _ensure_browser_focused()
+        _press("primary+shift+t")
+        return True, enforce_hinglish_only("Reopened last closed tab.")
+
+    if act == "find_on_page":
+        _ensure_browser_focused()
+        _press("primary+f")
+        sleep(0.05)
+        q = (query or title_contains).strip()
+        if q:
+            _type(q)
+            _press("enter")
+            return True, enforce_hinglish_only(f"Finding '{q}' on page.")
+        return True, enforce_hinglish_only("Opened find-on-page bar.")
+
+    return False, enforce_hinglish_only(f"Unsupported browser_action '{sub_action}'.")
+
+
 __all__ = [
+    "BROWSER_ACTION_TYPES",
     "CLOSE_VERIFY_INTERVAL_SEC",
     "CLOSE_VERIFY_POLLS",
     "MAX_CLOSE_TABS_PER_CALL",
+    "build_google_search_url",
     "close_browser_tabs",
+    "execute_browser_action",
+    "normalize_browser_url",
     "select_tabs_to_close",
 ]

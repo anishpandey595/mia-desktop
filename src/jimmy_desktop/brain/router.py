@@ -360,6 +360,11 @@ _GREET_EXACT_PHRASES: tuple[str, ...] = (
     "helo",
     "hi",
     "hey",
+    "hey mia",
+    "hi mia",
+    "helo mia",
+    "hello mia",
+    "namaste mia",
     "hey jimy",
     "hey jimmy",
     "hi jimy",
@@ -591,10 +596,10 @@ class LocalIntentRouter:
             return RouteDecision("sleep", {}, "local_rules", 0.98)
 
         # Greetings (exact + phonetic variants like 'heelo', 'heellooo', 'hiiiii', 'namastee')
-        if norm in _GREET_EXACT_PHRASES or any(k in norm for k in ("wave karo", "hath hilao", "wave hi")):
-            return RouteDecision("greet", {}, "local_rules", 0.96)
-        if norm == "wave":
+        if norm == "wave" or any(k in norm for k in ("wave karo", "hath hilao", "wave hi")):
             return RouteDecision("wave", {}, "local_rules", 0.96)
+        if norm in _GREET_EXACT_PHRASES:
+            return RouteDecision("greet", {}, "local_rules", 0.96)
 
         # Bye / Wake / Stand / Stop commands
         if norm in _BYE_EXACT_PHRASES or any(p == norm or f" {p} " in f" {norm} " for p in ("bye", "goodbye", "tata", "see ya")):

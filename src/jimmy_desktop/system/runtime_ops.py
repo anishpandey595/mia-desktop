@@ -274,7 +274,7 @@ def build_diagnostics_bundle(
             tail_lines = []
 
     sections = [
-        "=== Yuki Desktop Diagnostics Bundle ===",
+        "=== Mia Desktop Diagnostics Bundle ===",
         f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         f"Version: v{APP_VERSION}",
         f"BUILD_ID: {BUILD_ID} (git={BUILD_GIT_HASH})",

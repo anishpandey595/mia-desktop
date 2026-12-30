@@ -183,20 +183,24 @@ class CompanionActions:
             elif intent_norm == "sleep":
                 ov._posture_trans_active = False
                 ov._clear_side_swing_offset()
-                ov._snap_cutiepie_to_taskbar()
-                mot.set_pose("sleep")
-                mot.set_mood("sleepy")
+                ov.is_speaking = False
+                ov.park_at_side_edge()
+                mot.enter_locked_sleep()
+                ov.state_bus.set_behavior("SLEEP")
+                ov.state_bus.set_mood("sleepy")
                 if not ov.isVisible():
                     ov.show()
                 ov.cutiepie_snapshot = mot.step(0.016)
+                ov.update()
                 ok = True
             elif intent_norm == "wake":
                 self._wake_overlay_if_hidden()
                 ov._posture_clip_y = 0
                 ov._clear_side_swing_offset()
+                mot.wake_from_sleep("stand")
                 mot.set_mood("happy")
-                mot.set_pose("stand")
                 mot.trigger_tail_wag(bursts=2)
+                ov.state_bus.set_behavior("FREE_ROAM")
                 ov.state_bus.set_mood("happy")
                 ov.cutiepie_snapshot = mot.step(0.016)
                 ok = True
@@ -1219,7 +1223,7 @@ class OverlayWindow(QWidget):
         self.HAIR_PAT_COOLDOWN_SEC: float = 5.0
         self.bubble_window = SpeechBubbleWindow()
         self.bubble_window.more_clicked.connect(self.bubble_more_requested.emit)
-        self.guide_canvas: GuideAnnotationCanvas | None = None
+        self.guide_canvas: Any = None
 
         # Mia's 3-layer hybrid anime engine (assets/yuki/ + YukiMotionEngine + YukiHybridRenderer)
         self.cutiepie_motion: Any = None
@@ -1629,6 +1633,19 @@ class OverlayWindow(QWidget):
             self.cutiepie_snapshot = self.cutiepie_motion.step(0.016)
         self.update()
 
+    def park_at_side_edge(self) -> tuple[int, int]:
+        """Park Mia cleanly at the bottom-right side edge clamped to the current monitor work area."""
+        from jimmy_desktop.core.motion_engine import compute_side_edge_park_pos
+
+        avail = self._primary_avail_rect()
+        px, py = compute_side_edge_park_pos(
+            (avail.x(), avail.y(), avail.width(), avail.height()),
+            max(1, self.width()),
+            max(1, self.height()),
+        )
+        self.move(px, py)
+        return (px, py)
+
     def _toggle_sleep_wake(self) -> None:
         is_sleeping = (
             self.state_bus.behavior == "SLEEP"
@@ -1816,6 +1833,23 @@ class OverlayWindow(QWidget):
             if self._win_monitor is not None and not self._win_monitor.isRunning():
                 self._win_monitor.start()
         self._sync_cutiepie_active_state()
+
+    def ensure_visible_on_screen(self) -> QPoint:
+        """Guarantee OverlayWindow is sized, clamped inside the primary monitor work area, visible, and topmost."""
+        if self.width() <= 0 or self.height() <= 0:
+            self.setFixedSize(max(80, int(self._footprint_w)), max(100, int(self._footprint_h)))
+        avail = self._primary_avail_rect()
+        clamped = clamp_overlay_pos(self.pos(), self.size(), [avail])
+        if clamped != self.pos():
+            self.move(clamped)
+            self.target_x = float(clamped.x())
+            self.target_y = float(clamped.y())
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        set_window_topmost_noactivate(int(self.winId()))
+        self._sync_cutiepie_active_state()
+        return clamped
 
     def hideEvent(self, event) -> None:
         self._anim_timer.stop()

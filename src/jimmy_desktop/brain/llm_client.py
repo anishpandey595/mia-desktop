@@ -38,7 +38,11 @@ NVIDIA_MODELS_URL = "https://integrate.api.nvidia.com/v1/models"
 DEFAULT_TIMEOUT = (10.0, 30.0)  # 10s connect, 30s read
 GEMINI_MODEL_PREFS = ["gemini-2.5-flash", "gemini-2.5-pro"]
 GROQ_MODEL_PREFS = ["llama-3.3-70b-versatile"]
-NVIDIA_VISION_MODELS = ["meta/llama-3.2-90b-vision-instruct", "meta/llama-3.2-11b-vision-instruct"]
+NVIDIA_VISION_MODELS = [
+    "meta/llama-3.2-11b-vision-instruct",
+    "nvidia/nemotron-nano-12b-v2-vl",
+    "microsoft/phi-4-multimodal-instruct",
+]
 
 # Models that MUST NEVER be auto-selected for chat completions
 NON_CHAT_MODEL_BLACKLIST: tuple[str, ...] = (
@@ -913,6 +917,13 @@ class MultiProviderLLMClient:
 
     def _build_system_prompt(self, user_prompt: str = "") -> str:
         system = inject_hinglish_system_prompt(self.persona_prompt, self.language_mode)
+        system = (
+            f"{system}\n"
+            "You are an embodied animated desktop companion with real on-screen poses (wave, sit, stand, walk, sleep). "
+            "NEVER break character by saying 'I am an AI so I don't actually sleep' or 'I don't sleep'. "
+            "When the user says 'go to sleep', 'so jao', 'take a nap', or 'good night', reply warmly and concisely "
+            "in their language that you are curling up to sleep on the side until they call you."
+        )
         if callable(self.mood_prompt_provider):
             try:
                 mood_line = str(self.mood_prompt_provider() or "").replace("\n", " ").strip()
@@ -1201,8 +1212,25 @@ class MultiProviderLLMClient:
         log.warning("LLM stream_chat failover exhausted: %s", joined)
         raise LLMFailoverError("All providers failed: " + joined)
 
+    def _discover_nvidia_vision_models(self, key: str) -> list[str]:
+        """Discover live vision-capable NVIDIA NIM models from /models (zero dead hardcoded 90b EOL IDs)."""
+        discovered: list[str] = []
+        try:
+            avail = self.list_models("nvidia", force_refresh=False)
+            for mid in avail:
+                low = mid.lower()
+                if any(tok in low for tok in ("vision", "-vl", "multimodal", "vlm")) and "90b-vision" not in low:
+                    if mid not in discovered:
+                        discovered.append(mid)
+        except Exception:
+            pass
+        for fb in NVIDIA_VISION_MODELS:
+            if fb not in discovered:
+                discovered.append(fb)
+        return discovered
+
     def vision(self, prompt: str, image_jpeg: bytes) -> ChatResult:
-        """Analyze image via Gemini vision first, NVIDIA NIM vision fallback."""
+        """Analyze image via Gemini vision first, NVIDIA NIM vision fallback with 404/410 model rotation."""
         clean_prompt = enforce_hinglish_only(prompt, fallback="Describe this screen.")
         system = inject_hinglish_system_prompt(self.persona_prompt, self.language_mode)
         order = [p for p in ("gemini", "nvidia") if self.vault.has_key(p) and not self.breaker.is_open(p)]
@@ -1212,18 +1240,31 @@ class MultiProviderLLMClient:
         errors: list[str] = []
         for idx, prov in enumerate(order):
             key = self.vault.get_key_safe(prov) or ""
-            try:
-                if prov == "gemini":
+            if prov == "gemini":
+                try:
                     model = self.models.get("gemini", DEFAULT_MODELS["gemini"])
                     raw = self._call_gemini(key, model, system, clean_prompt, image_jpeg=image_jpeg)
-                else:
-                    model = NVIDIA_VISION_MODELS[0]
-                    raw = self._call_openai_compat(NVIDIA_URL, "nvidia", key, model, system, clean_prompt, image_jpeg=image_jpeg)
-                self.breaker.record_success(prov)
-                return ChatResult(text=enforce_hinglish_only(raw), provider=prov, model=model, used_failover=(idx > 0))
-            except Exception as exc:
+                    self.breaker.record_success(prov)
+                    return ChatResult(text=enforce_hinglish_only(raw), provider=prov, model=model, used_failover=(idx > 0))
+                except Exception as exc:
+                    self.breaker.record_failure(prov)
+                    errors.append(f"{prov}: {scrub_api_secrets(str(exc))}")
+            else:
+                candidates = self._discover_nvidia_vision_models(key)
+                last_exc: Exception | None = None
+                for model in candidates[:4]:
+                    try:
+                        raw = self._call_openai_compat(NVIDIA_URL, "nvidia", key, model, system, clean_prompt, image_jpeg=image_jpeg)
+                        self.breaker.record_success(prov)
+                        return ChatResult(text=enforce_hinglish_only(raw), provider=prov, model=model, used_failover=(idx > 0))
+                    except Exception as exc:
+                        last_exc = exc
+                        err_s = str(exc)
+                        if "404" in err_s or "410" in err_s or "not found" in err_s.lower() or "gone" in err_s.lower():
+                            continue
+                        break
                 self.breaker.record_failure(prov)
-                errors.append(f"{prov}: {scrub_api_secrets(str(exc))}")
+                errors.append(f"{prov}: {scrub_api_secrets(str(last_exc or 'vision error'))}")
         raise LLMFailoverError("Vision failed: " + " | ".join(errors))
 
     def transcribe(self, wav_bytes: bytes) -> ProviderResult:

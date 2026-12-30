@@ -52,7 +52,7 @@ def test_gemini_aiza_uses_ai_studio_models_query_param(tmp_path: Path) -> None:
     res = client.validate_key_detailed("gemini")
     assert res.ok is True
     assert res.key_kind == "ai_studio_aiza"
-    assert seen["url"] == "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyTestDevelo"
+    assert seen["url"] == "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyTestDeveloperKey123"
 
 
 def test_gemini_aq_uses_vertex_ai_express_endpoint(tmp_path: Path) -> None:
@@ -87,7 +87,7 @@ def test_nvidia_nim_uses_exact_models_url(tmp_path: Path) -> None:
     res = client.validate_key_detailed("nvidia")
     assert res.ok is True
     assert seen["url"] == "https://integrate.api.nvidia.com/v1/models"
-    assert seen["auth"] == "Bearer nvapi-TestNvidiaKe"
+    assert seen["auth"] == "Bearer nvapi-TestNvidiaKey12345"
 
 
 @pytest.mark.parametrize("status_code", [401, 403, 404, 429])

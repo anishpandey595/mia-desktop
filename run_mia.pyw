@@ -1,4 +1,4 @@
-"""Zero-Console Windows 10 Launcher for Yuki Desktop (sets sys.path safely & AppUserModelID)."""
+"""Zero-Console Windows 10/11 Launcher for Mia Desktop (sets sys.path safely & AppUserModelID)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ if _src_str not in sys.path:
 _pkg_dir = str((SRC_DIR / "jimmy_desktop").resolve())
 sys.path[:] = [p for p in sys.path if p and str(Path(p).resolve()) != _pkg_dir]
 
-APP_USER_MODEL_ID = "AnishPandey.JimmyDesktop.App"
+APP_USER_MODEL_ID = "MiaDesktop.Companion.App"
 _SECRET_RE = re.compile(
     r"(AIza[0-9A-Za-z\-_]{8,}|AQ\.[0-9A-Za-z\-_]{8,}|gsk_[0-9A-Za-z]{8,}|nvapi-[0-9A-Za-z\-_]{8,})"
 )
@@ -74,7 +74,7 @@ def _log_launcher_exception(exc: BaseException) -> None:
         scrubbed = _SECRET_RE.sub("[REDACTED_KEY]", tb)
         ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with log_path.open("a", encoding="utf-8") as fh:
-            fh.write(f"\n[{ts}] Yuki Desktop Launcher Error:\n{scrubbed}\n")
+            fh.write(f"\n[{ts}] Mia Desktop Launcher Error:\n{scrubbed}\n")
     except Exception:
         pass
 

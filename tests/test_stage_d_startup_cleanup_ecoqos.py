@@ -285,7 +285,7 @@ def test_d9_copy_diagnostics_bundle_secret_free_and_complete(qapp, tmp_path: Pat
         max_log_lines=200,
     )
 
-    assert "=== Yuki Desktop Diagnostics Bundle ===" in bundle
+    assert "=== Mia Desktop Diagnostics Bundle ===" in bundle
     assert "BUILD_ID:" in bundle
     assert "Secret-Free Settings" in bundle
     assert "startup_sec" in bundle

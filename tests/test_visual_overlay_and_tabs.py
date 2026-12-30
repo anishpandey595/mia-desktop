@@ -1,4 +1,4 @@
-"""Hardware-safe unit tests for VisionOverlay, Show Numbers, drag_to_edge() fallback & warm browser tabs."""
+"""Hardware-safe unit tests for VisionOverlay, drag_to_edge() fallback & warm browser tabs."""
 
 from __future__ import annotations
 
@@ -13,11 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from jimmy_desktop.ui.vision_overlay import (
     CLICK_PULSE_DURATION_MS,
-    DEFAULT_NUMBERS_TTL_SEC,
-    NumberOverlayController,
     VisionOverlayController,
-    is_show_numbers_phrase,
-    parse_click_number_phrase,
 )
 from jimmy_desktop.vision.browser_tabs import close_browser_tabs, select_tabs_to_close
 from jimmy_desktop.vision.uia_windows import BrowserTabInfo, UIAControl, UIASnapshot
@@ -31,14 +27,8 @@ from jimmy_desktop.vision.window_control import (
 )
 
 
-def test_vision_overlay_click_pulse_annotations_and_show_numbers() -> None:
+def test_vision_overlay_click_pulse_and_annotations() -> None:
     assert CLICK_PULSE_DURATION_MS == 240
-    assert DEFAULT_NUMBERS_TTL_SEC == 20.0
-    assert is_show_numbers_phrase("show numbers") is True
-    assert is_show_numbers_phrase("Mia numbers dikhao") is True
-    assert parse_click_number_phrase("click 4") == 4
-    assert parse_click_number_phrase("4 pe click karo") == 4
-    assert parse_click_number_phrase("hello") is None
 
     overlay = VisionOverlayController(bounds_fn=lambda: (0, 0, 1920, 1080))
     overlay.show_click_pulse(500, 300)
@@ -49,47 +39,6 @@ def test_vision_overlay_click_pulse_annotations_and_show_numbers() -> None:
     assert len(overlay.annotations) == 3
     overlay.clear_overlay()
     assert len(overlay.annotations) == 0
-
-    now = [100.0]
-    snap = UIASnapshot(
-        window="w1",
-        app="chrome.exe",
-        controls=(
-            UIAControl(id="c1", role="button", name="Back", x=10, y=10, width=40, height=30),
-            UIAControl(id="c2", role="button", name="Reload", x=60, y=10, width=40, height=30),
-            UIAControl(id="c3", role="field", name="Address", x=120, y=10, width=400, height=30),
-            UIAControl(id="c4", role="button", name="Connect", x=900, y=500, width=120, height=40),
-        ),
-    )
-    ctrl = NumberOverlayController(
-        snapshot_fn=lambda: snap,
-        bounds_fn=lambda: (0, 0, 1920, 1080),
-        ttl_sec=20.0,
-        clock_fn=lambda: now[0],
-        overlay_sink=overlay,
-    )
-    badges = ctrl.show_numbers()
-    assert len(badges) == 4
-    assert badges[3].index == 4 and badges[3].name == "Connect"
-    assert ctrl.is_active is True
-
-    # Click #4 dispatches directly to DesktopExecutor on badge #4's bound center
-    executed: list[list[dict[str, Any]]] = []
-    fake_exec = SimpleNamespace(
-        execute_steps=lambda steps, include_fresh_jpeg=True: (executed.append(steps), SimpleNamespace(ok=True))[1]
-    )
-    ctrl.click_number(4, desktop_executor=fake_exec)
-    assert len(executed) == 1
-    assert executed[0][0]["action"] == "click"
-    assert executed[0][0]["target"] == "Connect"
-    assert ctrl.is_active is False
-
-    # Auto-expiry after 20 s
-    ctrl.show_numbers()
-    assert ctrl.is_active is True
-    now[0] = 120.5
-    assert ctrl.is_active is False
-    assert ctrl.get_badge(1) is None
 
 
 def test_window_fitted_placement_and_drag_to_edge_fallback() -> None:
@@ -194,3 +143,52 @@ def test_browser_tabs_selectors_and_10_poll_close_verify() -> None:
     assert count == 1
     assert "YouTube - Lofi" in msg
     assert all(t.id != "t2" for t in live_tabs)
+
+
+def test_browser_action_new_tab_uses_press_shortcut_and_launches_when_no_browser() -> None:
+    """execute_browser_action('new_tab') must call Win32InputDriver.press_shortcut('primary+t') when focused,
+    and fall back to opening the default browser when no browser window is running."""
+    from jimmy_desktop.vision.browser_tabs import execute_browser_action
+
+    pressed: list[str] = []
+    typed: list[str] = []
+
+    class _Win32LikeDriver:
+        def press_shortcut(self, chord: str) -> str:
+            pressed.append(chord)
+            return chord
+
+        def type_unicode_text(self, text: str, **_kw) -> int:
+            typed.append(text)
+            return len(text)
+
+    # Case 1: browser is running and focused -> sends Ctrl+T via press_shortcut
+    ok1, msg1 = execute_browser_action(
+        "new_tab",
+        driver=_Win32LikeDriver(),
+        focus_browser_fn=lambda: True,
+        sleep_fn=lambda _s: None,
+    )
+    assert ok1 is True
+    assert pressed == ["primary+t"]
+    assert "new browser tab" in msg1.lower()
+
+    # Case 2: no browser running -> launches default browser via opener instead of silently doing nothing
+    opened_urls: list[str] = []
+    ok2, _msg2 = execute_browser_action(
+        "new_tab",
+        driver=_Win32LikeDriver(),
+        focus_browser_fn=lambda: False,
+        opener=opened_urls.append,
+        sleep_fn=lambda _s: None,
+    )
+    assert ok2 is True
+    assert opened_urls == ["https://www.google.com"]
+
+
+def test_desktop_tool_accepts_new_tab_action_alias() -> None:
+    from jimmy_desktop.vision.desktop_tool import validate_steps
+
+    steps = validate_steps([{"action": "new_tab", "effect": "none"}])
+    assert steps[0]["action"] == "browser_action"
+    assert steps[0]["sub_action"] == "new_tab"

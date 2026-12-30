@@ -607,8 +607,8 @@ def test_faulthandler_wiring_in_launcher_and_main(tmp_path: Path) -> None:
     assert log_p == tmp_path / "launcher_error.log"
     assert log_p.exists()
 
-    launcher_path = Path(__file__).resolve().parents[1] / "run_jimmy.pyw"
-    spec = importlib.util.spec_from_file_location("run_jimmy_mod", str(launcher_path))
+    launcher_path = Path(__file__).resolve().parents[1] / "run_mia.pyw"
+    spec = importlib.util.spec_from_file_location("run_mia_mod", str(launcher_path))
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

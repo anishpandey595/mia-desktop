@@ -149,8 +149,90 @@ def make_key_input(code: int, *, down: bool, unicode: bool = False) -> _INPUT:
     return _INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=ki))
 
 
+def ensure_process_dpi_aware() -> bool:
+    """Ensure Per-Monitor V2 DPI awareness so mss, UIA BoundingRectangle, and Win32 SendInput share physical pixels."""
+    if sys.platform != "win32":
+        return False
+    try:
+        u32 = ctypes.windll.user32
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        if hasattr(u32, "SetProcessDpiAwarenessContext"):
+            if u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                return True
+        if hasattr(u32, "SetProcessDPIAware"):
+            return bool(u32.SetProcessDPIAware())
+    except Exception:
+        pass
+    return False
+
+
+def get_primary_monitor_physical_bounds() -> tuple[int, int, int, int]:
+    """Return canonical physical (left, top, width, height) of the primary monitor across any Windows DPI scaling."""
+    ensure_process_dpi_aware()
+    if sys.platform == "win32":
+        try:
+            import mss  # Lazy import
+
+            with mss.mss() as sct:
+                mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+                return (
+                    int(mon.get("left", 0)),
+                    int(mon.get("top", 0)),
+                    max(1, int(mon.get("width", 1920))),
+                    max(1, int(mon.get("height", 1080))),
+                )
+        except Exception:
+            pass
+        try:
+            u32 = ctypes.windll.user32
+            w = int(u32.GetSystemMetrics(0) or 1920)
+            h = int(u32.GetSystemMetrics(1) or 1080)
+            return (0, 0, max(1, w), max(1, h))
+        except Exception:
+            pass
+    return (0, 0, 1920, 1080)
+
+
 def pointer_threshold_px(mode: str) -> int:
     return TAKEOVER_THRESHOLDS_PX.get((mode or "standard").strip().lower(), 10)
+
+
+def norm_to_physical(
+    x_norm: float,
+    y_norm: float,
+    monitor_rect: tuple[int, int, int, int],
+    *,
+    dpi_scale: float = 1.0,
+) -> tuple[int, int]:
+    """Map 0..1000 normalized coordinates cleanly to physical pixels for ANY monitor rect, origin, and DPI.
+
+    `monitor_rect` is `(left, top, width, height)` in physical screen pixels (from mss / Per-Monitor V2 DPI).
+    `dpi_scale` is accepted for callers passing logical rects (multiplies logical width/height when != 1.0 if
+    already normalized; kept neutral on physical rects when dpi_scale == 1.0).
+    """
+    left, top, width, height = monitor_rect
+    scale = max(0.5, float(dpi_scale))
+    eff_w = max(1, int(round(float(width) * scale))) if scale != 1.0 else max(1, int(width))
+    eff_h = max(1, int(round(float(height) * scale))) if scale != 1.0 else max(1, int(height))
+    cx = max(0.0, min(1000.0, float(x_norm)))
+    cy = max(0.0, min(1000.0, float(y_norm)))
+    px = int(left) + min(eff_w - 1, max(0, int(round((cx / 1000.0) * eff_w))))
+    py = int(top) + min(eff_h - 1, max(0, int(round((cy / 1000.0) * eff_h))))
+    return (px, py)
+
+
+def physical_to_norm(
+    px: float,
+    py: float,
+    monitor_rect: tuple[int, int, int, int],
+) -> tuple[float, float]:
+    """Inverse of `norm_to_physical`: map physical pixels -> clamped 0..1000 normalized coordinates."""
+    left, top, width, height = monitor_rect
+    eff_w = max(1.0, float(width))
+    eff_h = max(1.0, float(height))
+    nx = max(0.0, min(1000.0, ((float(px) - float(left)) / eff_w) * 1000.0))
+    ny = max(0.0, min(1000.0, ((float(py) - float(top)) / eff_h) * 1000.0))
+    return (round(nx, 2), round(ny, 2))
 
 
 class InputGuard:

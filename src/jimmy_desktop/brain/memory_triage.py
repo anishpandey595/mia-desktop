@@ -2,7 +2,7 @@
 
 Enqueues every completed user turn onto a single daemon worker thread (0 ms added to live response latency):
 - Maintains a rolling 3-turn context buffer so multi-turn memory requests
-  (Turn 1: "Mera date of birth 15 August 1998 hai", Turn 2: "Ye yaad rakh lena") are evaluated together.
+  (Turn 1: "Mera date of birth 10 March 1995 hai", Turn 2: "Ye yaad rakh lena") are evaluated together.
 - Uses a lightweight Structured JSON LLM call (via existing MultiProviderLLMClient when online)
   expecting strict JSON:
     {"memories": [{"key": "...", "value": "..."}], "reminders": [{"title": "...", "due_iso": "YYYY-MM-DDTHH:MM:SS"}]}

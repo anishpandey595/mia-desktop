@@ -1,4 +1,4 @@
-"""Windows 10 Desktop App Icon Builder (Yuki Anime Portrait Squircle) & Zero-Console Shortcut Installer."""
+"""Windows 10/11 Desktop App Icon Builder (Mia Anime Portrait Squircle) & Zero-Console Shortcut Installer."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from PIL import Image, ImageDraw, ImageFilter
 from jimmy_desktop.config import PROJECT_ROOT, AppPaths
 
 APP_USER_MODEL_ID = "MiaDesktop.Companion.App"
-SHORTCUT_NAME = "Jimmy Desktop.lnk"
-SHORTCUT_DESCRIPTION = "Yuki Desktop — AI Companion & Yuki Studio"
+SHORTCUT_NAME = "Mia Desktop.lnk"
+SHORTCUT_DESCRIPTION = "Mia Desktop — AI Desktop Companion"
 ICO_SIZES: tuple[tuple[int, int], ...] = (
     (16, 16),
     (24, 24),
@@ -276,14 +276,14 @@ def install_windows_shortcuts(
     launcher_path: Path | None = None,
     notify_shell: bool = True,
 ) -> dict[str, Path]:
-    """Create Desktop & Start Menu .lnk shortcuts targeting .venv\\Scripts\\pythonw.exe + run_jimmy.pyw."""
+    """Create Desktop & Start Menu .lnk shortcuts targeting .venv\\Scripts\\pythonw.exe + run_mia.pyw."""
     root = Path(project_root) if project_root is not None else PROJECT_ROOT
     pyw = Path(pythonw_path) if pythonw_path is not None else (root / ".venv" / "Scripts" / "pythonw.exe")
     if not pyw.exists():
         alt = Path(sys.executable).with_name("pythonw.exe")
         if alt.exists():
             pyw = alt
-    launcher = Path(launcher_path) if launcher_path is not None else (root / "run_jimmy.pyw")
+    launcher = Path(launcher_path) if launcher_path is not None else (root / "run_mia.pyw")
 
     ico = Path(icon_path) if icon_path is not None else (root / "assets" / "jimmy_desktop.ico")
     if not ico.exists():
@@ -328,7 +328,7 @@ def uninstall_windows_shortcuts(
     start_menu_dir: Path | None = None,
     notify_shell: bool = True,
 ) -> dict[str, bool]:
-    """Remove Desktop and Start Menu Jimmy Desktop .lnk shortcuts if present."""
+    """Remove Desktop and Start Menu Mia Desktop .lnk shortcuts if present."""
     desk = (Path(desktop_dir) if desktop_dir is not None else (Path.home() / "Desktop")) / SHORTCUT_NAME
     start = (Path(start_menu_dir) if start_menu_dir is not None else _default_start_menu_programs_dir()) / SHORTCUT_NAME
     removed = {"desktop": False, "start_menu": False}

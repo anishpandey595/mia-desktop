@@ -87,7 +87,7 @@ class SingleInstanceGuard:
 
                 proc = psutil.Process(old_pid)
                 cmdline = " ".join(proc.cmdline()).lower()
-                if "jimmy" in cmdline or "run_jimmy" in cmdline:
+                if "run_mia" in cmdline or "jimmy" in cmdline or "run_jimmy" in cmdline:
                     proc.terminate()
                     proc.wait(timeout=1.5)
             except Exception:

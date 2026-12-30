@@ -304,7 +304,7 @@ def test_studio_wake_word_toggle_default_off(tmp_path: Path, monkeypatch: pytest
 
     app = QApplication.instance() or QApplication([])
     settings = AppSettings()
-    assert settings.wake_word_enabled is False
+    assert settings.wake_word_enabled is True
     bus = CompanionStateBus(wake_word_enabled=settings.wake_word_enabled)
     vault = SecretVault(secrets_path=tmp_path / "secrets.bin")
     page = MiaVoicePage(
@@ -315,15 +315,15 @@ def test_studio_wake_word_toggle_default_off(tmp_path: Path, monkeypatch: pytest
         router=LocalIntentRouter(training_log_path=tmp_path / "r.jsonl"),
     )
     try:
-        assert page.wake_word_switch.isChecked() is False
-        page.wake_word_switch.setChecked(True)
-        app.processEvents()
-        assert bus.wake_word_enabled is True
-        assert settings.wake_word_enabled is True
+        assert page.wake_word_switch.isChecked() is True
         page.wake_word_switch.setChecked(False)
         app.processEvents()
         assert bus.wake_word_enabled is False
         assert settings.wake_word_enabled is False
+        page.wake_word_switch.setChecked(True)
+        app.processEvents()
+        assert bus.wake_word_enabled is True
+        assert settings.wake_word_enabled is True
     finally:
         page.release_resources()
         page.close()

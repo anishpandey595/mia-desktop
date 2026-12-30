@@ -1,4 +1,4 @@
-"""CLI wrapper to generate the Yuki anime portrait icon and install Desktop & Start Menu shortcuts."""
+"""CLI wrapper to generate the Mia anime portrait icon and install Desktop & Start Menu shortcuts."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from jimmy_desktop.system.app_installer import (
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Install Jimmy Desktop anime icon & Windows shortcuts")
+    parser = argparse.ArgumentParser(description="Install Mia Desktop anime icon & Windows shortcuts")
     parser.add_argument("--uninstall", action="store_true", help="Remove Desktop and Start Menu shortcuts")
     parser.add_argument("--icon-only", action="store_true", help="Only regenerate assets/jimmy_desktop.ico + .png")
     args = parser.parse_args(argv)
@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"START_MENU_LNK: {res['start_menu']}")
     print(f"TARGET_EXE: {res['target']}")
     print(f"LAUNCHER: {res['launcher']}")
-    print("TIP: Right-click 'Jimmy Desktop' on Desktop or Start Menu -> Pin to taskbar")
+    print("TIP: Right-click 'Mia Desktop' on Desktop or Start Menu -> Pin to taskbar")
     return 0
 
 

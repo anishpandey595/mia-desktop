@@ -12,12 +12,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 from jimmy_desktop.vision.desktop_guard import (
+    MAX_CONSECUTIVE_CLICK_MISSES,
     DesktopGuard,
     DuplicateClickBlockedError,
     GuardChangedError,
 )
 from jimmy_desktop.vision.desktop_tool import (
     DesktopToolValidationError,
+    build_som_annotated_jpeg,
+    build_zoom_region_crop,
+    is_browser_app,
     validate_steps,
 )
 from jimmy_desktop.vision.human_motion import human_path, settle_before_click, wheel_path
@@ -36,6 +40,8 @@ from jimmy_desktop.vision.win_input import (
     InputGuard,
     UserTakeoverError,
     Win32InputDriver,
+    get_primary_monitor_physical_bounds,
+    norm_to_physical,
 )
 from jimmy_desktop.voice.hinglish_guard import enforce_hinglish_only
 
@@ -97,17 +103,7 @@ def _get_foreground_window_title() -> str:
 
 
 def _primary_screen_bounds() -> tuple[int, int, int, int]:
-    if sys.platform == "win32":
-        try:
-            import ctypes
-
-            u32 = ctypes.windll.user32
-            w = int(u32.GetSystemMetrics(0) or 1920)
-            h = int(u32.GetSystemMetrics(1) or 1080)
-            return (0, 0, max(1, w), max(1, h))
-        except Exception:
-            pass
-    return (0, 0, 1920, 1080)
+    return get_primary_monitor_physical_bounds()
 
 
 def _capture_primary_pil_image() -> Any:
@@ -176,12 +172,14 @@ class DesktopExecutor:
         tab_reader: WarmBrowserTabReader | None = None,
         task_files: Any = None,
         vision_overlay: Any = None,
-        number_overlay: Any = None,
         bounds_fn: Callable[[], tuple[int, int, int, int]] | None = None,
         step_logger: Callable[[str], None] | None = None,
         slow_motion: bool = True,
         sleep_fn: Callable[[float], None] | None = None,
         enable_esc_hook: bool = True,
+        auto_zoom_gate: bool = True,
+        som_ttl_sec: float = 8.0,
+        clock_fn: Callable[[], float] | None = None,
     ) -> None:
         self.driver = driver or Win32InputDriver()
         self.guard = desktop_guard or DesktopGuard(sleep_fn=sleep_fn)
@@ -198,12 +196,17 @@ class DesktopExecutor:
             task_files = TaskFiles()
         self.task_files = task_files
         self._vision_overlay = vision_overlay
-        self._number_overlay = number_overlay
         self._bounds_fn = bounds_fn or _primary_screen_bounds
         self._step_logger = step_logger
         self.slow_motion = bool(slow_motion)
         self._sleep = sleep_fn or time.sleep
         self._enable_esc_hook = bool(enable_esc_hook)
+        self._auto_zoom_gate = bool(auto_zoom_gate)
+        self._som_ttl_sec = max(1.0, float(som_ttl_sec))
+        self._clock = clock_fn or time.monotonic
+        self._som_cache_marks: dict[int, dict[str, Any]] = {}
+        self._som_cache_hwnd: int = 0
+        self._som_cache_ts: float = 0.0
         self.kill_switch = DynamicEscKillSwitch(on_abort=self.driver.release_modifiers)
 
     def _log(self, line: str) -> None:
@@ -263,7 +266,18 @@ class DesktopExecutor:
         takeover_mode = (self._takeover_mode_getter() or "standard").strip().lower()
         bounds = self._bounds_fn()
 
-        snapshot = self._snapshot_fn()
+        # Performance optimization for low-CPU laptops: only walk the full Windows UIA tree when a step
+        # actually needs UIA controls/aiming; otherwise use a <1ms Win32 foreground-title snapshot.
+        _UIA_ACTIONS = frozenset({"click", "double_click", "right_click", "click_element", "scan_targets", "youtube_search", "close_tab"})
+        needs_uia = any(
+            isinstance(s, dict) and str(s.get("action") or "").strip().lower() in _UIA_ACTIONS
+            for s in (raw_steps or [])
+        )
+        if needs_uia or self._snapshot_fn is not capture_uia_snapshot:
+            snapshot = self._snapshot_fn()
+        else:
+            fg_t = _get_foreground_window_title()
+            snapshot = UIASnapshot(window=fg_t, app=fg_t.rsplit(" - ", 1)[-1] if " - " in fg_t else fg_t, controls=())
         fg_app = snapshot.app if snapshot else ""
 
         try:
@@ -272,8 +286,13 @@ class DesktopExecutor:
             return DesktopExecutionResult(ok=False, summary=enforce_hinglish_only(str(exc)))
 
         self.guard.reset_turn()
-        base_frame = self._capture_fn()
-        self.guard.observe(base_frame, snapshot)
+        needs_frame = any(
+            s.get("action") in ("click", "double_click", "right_click", "type", "move")
+            for s in steps
+        )
+        base_frame = self._capture_fn() if needs_frame else None
+        if base_frame is not None:
+            self.guard.observe(base_frame, snapshot)
 
         input_guard = InputGuard(
             mode=takeover_mode,
@@ -286,6 +305,7 @@ class DesktopExecutor:
         aborted = False
         ok_all = True
         retried_idx = -1
+        zoom_jpeg_override: bytes | None = None
 
         if self._enable_esc_hook:
             self.kill_switch.start()
@@ -370,22 +390,28 @@ class DesktopExecutor:
                             search_youtube_in_current_tab,
                         )
 
-                        q = step.get("query") or step.get("text") or ""
-                        fg_title = str(
-                            getattr(snapshot, "title", "")
-                            or getattr(snapshot, "window_title", "")
-                            or _get_foreground_window_title()
-                        )
-                        if q and is_youtube_foreground(fg_title):
-                            ok_yt = search_youtube_in_current_tab(
-                                q, driver=self.driver, snapshot=snapshot, sleep_fn=self._sleep
-                            )
-                            messages.append(f"Searched YouTube in current tab for '{q}'." if ok_yt else "YouTube search failed.")
-                            ok_all = ok_all and ok_yt
-                        else:
-                            qres = execute_desktop_quick_action("web_search", {"site": "youtube", "query": q, "url": build_safe_search_url("youtube", q)})
+                        q = str(step.get("query") or step.get("text") or "").strip()
+                        # Never search the literal word "youtube" inside YouTube's search bar — open YouTube home instead
+                        if q.lower() in ("", "youtube", "youtube.com", "you tube", "youtube home", "youtube homepage"):
+                            qres = execute_desktop_quick_action("open_url", {"url": "https://www.youtube.com"})
                             messages.append(qres.message)
                             ok_all = ok_all and qres.ok
+                        else:
+                            fg_title = str(
+                                getattr(snapshot, "title", "")
+                                or getattr(snapshot, "window_title", "")
+                                or _get_foreground_window_title()
+                            )
+                            if is_youtube_foreground(fg_title):
+                                ok_yt = search_youtube_in_current_tab(
+                                    q, driver=self.driver, snapshot=snapshot, sleep_fn=self._sleep
+                                )
+                                messages.append(f"Searched YouTube in current tab for '{q}'." if ok_yt else "YouTube search failed.")
+                                ok_all = ok_all and ok_yt
+                            else:
+                                qres = execute_desktop_quick_action("web_search", {"site": "youtube", "query": q, "url": build_safe_search_url("youtube", q)})
+                                messages.append(qres.message)
+                                ok_all = ok_all and qres.ok
                     elif action == "google_search":
                         q = step.get("query") or step.get("text") or ""
                         qres = execute_desktop_quick_action("web_search", {"site": "google", "query": q, "url": build_safe_search_url("google", q)})
@@ -411,9 +437,129 @@ class DesktopExecutor:
                         messages.append(a_msg)
                         ok_all = ok_all and a_ok
                     elif action == "save_dialog":
-                        s_ok, s_msg = self.task_files.save_dialog(step.get("text") or "")
+                        s_ok, s_msg = self.task_files.save_dialog(
+                            step.get("text") or "",
+                            folder=step.get("folder") or None,
+                        )
                         messages.append(s_msg)
                         ok_all = ok_all and s_ok
+                    elif action == "browser_action":
+                        from jimmy_desktop.vision.browser_tabs import execute_browser_action
+
+                        b_ok, b_msg = execute_browser_action(
+                            step.get("sub_action") or "",
+                            url=step.get("url") or "",
+                            query=step.get("query") or step.get("text") or "",
+                            title_contains=step.get("title_contains") or "",
+                            new_tab=bool(step.get("new_tab", False)),
+                            driver=self.driver,
+                            tab_reader=self._tab_reader,
+                            sleep_fn=self._sleep,
+                        )
+                        messages.append(b_msg)
+                        ok_all = ok_all and b_ok
+                    elif action == "click_element":
+                        want_name = (step.get("target") or step.get("text") or "").strip().lower()
+                        want_aid = (step.get("automation_id") or "").strip().lower()
+                        want_role = (step.get("control_type") or "").strip().lower()
+                        matched_ctrl = None
+                        for c in getattr(snapshot, "controls", ()) or ():
+                            c_name = str(getattr(c, "name", "") or "").lower()
+                            c_id = str(getattr(c, "id", "") or "").lower()
+                            c_role = str(getattr(c, "role", "") or "").lower()
+                            if want_role and want_role not in c_role:
+                                continue
+                            if want_aid and want_aid == c_id:
+                                matched_ctrl = c
+                                break
+                            if want_name and (want_name == c_name or want_name in c_name):
+                                matched_ctrl = c
+                                break
+                        if matched_ctrl is None:
+                            messages.append(f"Element '{step.get('target') or step.get('automation_id')}' not found in UIA snapshot.")
+                            ok_all = False
+                        else:
+                            cx, cy = matched_ctrl.center
+                            end_pos = self._move_human((int(round(cx)), int(round(cy))), bounds, input_guard)
+                            self._sleep(settle_before_click() / 1000.0)
+                            input_guard.check(end_pos)
+                            self.driver.click("left", 1)
+                            if self._vision_overlay is not None:
+                                self._vision_overlay.show_click_pulse(end_pos[0], end_pos[1])
+                            messages.append(f"Clicked element '{matched_ctrl.name}'.")
+                    elif action == "scan_targets":
+                        raw_frame = self._capture_fn()
+                        if raw_frame is None:
+                            messages.append("Target scan unavailable: screen frame could not be captured.")
+                            ok_all = False
+                        else:
+                            som_jpeg, marks, summary_table = build_som_annotated_jpeg(
+                                raw_frame,
+                                getattr(snapshot, "controls", ()) or (),
+                                bounds,
+                                max_marks=48,
+                                max_dim=1280,
+                                jpeg_quality=78,
+                                focus_point_px=self.driver.get_cursor_pos(),
+                            )
+                            self._som_cache_marks = marks
+                            self._som_cache_hwnd = self.driver.get_foreground_hwnd()
+                            self._som_cache_ts = self._clock()
+                            zoom_jpeg_override = som_jpeg
+                            messages.append(f"Scanned {len(marks)} targets: {summary_table}")
+                    elif action == "click_mark":
+                        mid = int(step.get("mark_id") or 0)
+                        cur_hwnd = self.driver.get_foreground_hwnd()
+                        age = self._clock() - self._som_cache_ts
+                        if (
+                            not self._som_cache_marks
+                            or age > self._som_ttl_sec
+                            or (self._som_cache_hwnd and cur_hwnd and cur_hwnd != self._som_cache_hwnd)
+                        ):
+                            self._som_cache_marks.clear()
+                            messages.append("Target marks expired or foreground window changed — call scan_targets again.")
+                            ok_all = False
+                            break
+                        entry = self._som_cache_marks.get(mid)
+                        if entry is None:
+                            messages.append(f"Mark #{mid} not found in scanned targets — call scan_targets again.")
+                            ok_all = False
+                            break
+                        tx, ty = int(entry["cx"]), int(entry["cy"])
+                        end_pos = self._move_human((tx, ty), bounds, input_guard)
+                        self._sleep(settle_before_click() / 1000.0)
+                        input_guard.check(end_pos)
+                        input_sent = True
+                        btn = "right" if step.get("button") == "right" else "left"
+                        cnt = 2 if step.get("double") else 1
+                        self.driver.click(btn, cnt)
+                        if self._vision_overlay is not None:
+                            try:
+                                self._vision_overlay.show_click_pulse(end_pos[0], end_pos[1], duration_ms=240)
+                            except Exception:
+                                pass
+                        if self.slow_motion:
+                            self._sleep(0.15)
+                        label = str(entry.get("name") or f"#{mid}")
+                        messages.append(f"Clicked mark #{mid} ({label}).")
+                    elif action == "zoom_region":
+                        raw_frame = self._capture_fn()
+                        if raw_frame is None:
+                            messages.append("Zoom region unavailable: screen frame could not be captured.")
+                            ok_all = False
+                        else:
+                            _z_img, z_meta, z_jpeg = build_zoom_region_crop(
+                                raw_frame,
+                                float(step["x"]),
+                                float(step["y"]),
+                                span_norm=float(step.get("span", 250.0)),
+                                monitor_rect=bounds,
+                            )
+                            zoom_jpeg_override = z_jpeg
+                            messages.append(
+                                f"Zoomed 1:1 region x=[{z_meta['x_norm_min']}..{z_meta['x_norm_max']}], "
+                                f"y=[{z_meta['y_norm_min']}..{z_meta['y_norm_max']}]. Read global 0..1000 ruler and click."
+                            )
                     elif action == "gmail_compose":
                         self.task_files.gmail_compose(
                             step.get("email") or step.get("text") or "",
@@ -423,12 +569,6 @@ class DesktopExecutor:
                         messages.append(f"Opened Gmail compose for {step.get('email') or step.get('text')}.")
                         idx += 1
                         break  # gmail_compose always ends batch
-                    elif action == "show_numbers":
-                        if self._number_overlay is not None:
-                            b_list = self._number_overlay.show_numbers()
-                            messages.append(f"Showing {len(b_list)} numbered controls.")
-                        else:
-                            messages.append("Number overlay ready.")
                     elif action == "box":
                         if self._vision_overlay is not None:
                             self._vision_overlay.add_box(
@@ -462,8 +602,6 @@ class DesktopExecutor:
                     elif action == "clear_overlay":
                         if self._vision_overlay is not None:
                             self._vision_overlay.clear_overlay()
-                        if self._number_overlay is not None:
-                            self._number_overlay.clear()
                         messages.append("Cleared screen overlay.")
                     elif action == "wait":
                         sec = float(step.get("seconds", 0.5))
@@ -475,13 +613,34 @@ class DesktopExecutor:
                     elif action == "close_tab":
                         messages.append(self._close_browser_tab(step.get("text") or "current", bounds, input_guard))
                     elif action in ("move", "click", "double_click", "right_click"):
-                        bx, by, bw, bh = bounds
                         if step.get("x") is None or step.get("y") is None:
                             raise RuntimeError(f"Could not resolve screen coordinates for '{step.get('target', action)}'.")
-                        tx = bx + min(bw - 1, int(round((float(step["x"]) * bw) / 1000.0)))
-                        ty = by + min(bh - 1, int(round((float(step["y"]) * bh) / 1000.0)))
+                        tx, ty = norm_to_physical(float(step["x"]), float(step["y"]), bounds)
 
                         cur_frame = self._capture_fn()
+                        if (
+                            "click" in action
+                            and self._auto_zoom_gate
+                            and not step.get("zoom_verified")
+                            and self.guard.last_aimed_control is None
+                            and cur_frame is not None
+                            and hasattr(cur_frame, "crop")
+                            and (self.guard.consecutive_click_misses >= 1 or is_browser_app(fg_app))
+                        ):
+                            _z_img, z_meta, z_jpeg = build_zoom_region_crop(
+                                cur_frame,
+                                float(step["x"]),
+                                float(step["y"]),
+                                span_norm=250.0,
+                                monitor_rect=bounds,
+                            )
+                            zoom_jpeg_override = z_jpeg
+                            messages.append(
+                                f"Target not UIA-verified — inspect 1:1 zoomed ruler crop "
+                                f"x=[{z_meta['x_norm_min']}..{z_meta['x_norm_max']}], y=[{z_meta['y_norm_min']}..{z_meta['y_norm_max']}] "
+                                "and re-issue click with zoom_verified=True (or call scan_targets + click_mark)."
+                            )
+                            break
                         ignore = [_cursor_ignore_box(self.driver.get_cursor_pos(), bounds)]
                         before_frame = self.guard.before(step, cur_frame, bounds, ignore_boxes=ignore)
 
@@ -516,7 +675,10 @@ class DesktopExecutor:
                             else:
                                 changed, note, _fresh = self.guard.after(before_frame, self._capture_fn, step, ignore_boxes=ignore)
                                 if not changed:
-                                    messages.append(note)
+                                    if self.guard.consecutive_click_misses >= MAX_CONSECUTIVE_CLICK_MISSES:
+                                        messages.append(self.guard.build_recovery_guidance(snapshot))
+                                    else:
+                                        messages.append(note)
                                     break
                                 messages.append(f"Clicked {ctrl_label or f'({tx},{ty})'}.")
                         else:
@@ -553,16 +715,9 @@ class DesktopExecutor:
                         type_ignore = pending_type_ignore
                         pending_type_before_frame = None
                         pending_type_ignore = None
-                        n_typed = self.driver.type_unicode_text(txt, char_delay_ms=15, guard=input_guard)
-                        # Verify visual change after typing; for long web contenteditable (>100 chars) fall back to safe Ctrl+V
-                        changed, note, _fresh = self.guard.after(
-                            type_before,
-                            self._capture_fn,
-                            step,
-                            ignore_boxes=type_ignore,
-                            retry_delay_ms=80,
-                        )
-                        if not changed and len(txt) > 100 and hasattr(self.driver, "paste_text_preserving_clipboard"):
+                        # Fast path on low-CPU laptops: paste >=32-char text in ~40ms (preserving clipboard),
+                        # falling back to crisp 4ms/char SendInput for short strings or when paste isn't supported.
+                        if len(txt) >= 32 and hasattr(self.driver, "paste_text_preserving_clipboard"):
                             pasted = self.driver.paste_text_preserving_clipboard(txt, guard=input_guard)
                             if pasted > 0:
                                 changed, note, _fresh = self.guard.after(
@@ -570,13 +725,41 @@ class DesktopExecutor:
                                     self._capture_fn,
                                     step,
                                     ignore_boxes=type_ignore,
-                                    retry_delay_ms=80,
+                                    retry_delay_ms=60,
                                 )
-                                messages.append(f"Pasted {pasted} chars (clipboard preserved).")
+                                if changed:
+                                    messages.append(f"Typed {pasted} chars.")
+                                else:
+                                    n_typed = self.driver.type_unicode_text(txt, char_delay_ms=4, guard=input_guard)
+                                    messages.append(f"Typed {n_typed} chars.")
                             else:
+                                n_typed = self.driver.type_unicode_text(txt, char_delay_ms=4, guard=input_guard)
                                 messages.append(f"Typed {n_typed} chars.")
                         else:
-                            messages.append(f"Typed {n_typed} chars.")
+                            n_typed = self.driver.type_unicode_text(txt, char_delay_ms=4, guard=input_guard)
+                            # Verify visual change after typing; for long web contenteditable (>100 chars) fall back to safe Ctrl+V
+                            changed, note, _fresh = self.guard.after(
+                                type_before,
+                                self._capture_fn,
+                                step,
+                                ignore_boxes=type_ignore,
+                                retry_delay_ms=60,
+                            )
+                            if not changed and len(txt) > 100 and hasattr(self.driver, "paste_text_preserving_clipboard"):
+                                pasted = self.driver.paste_text_preserving_clipboard(txt, guard=input_guard)
+                                if pasted > 0:
+                                    changed, note, _fresh = self.guard.after(
+                                        type_before,
+                                        self._capture_fn,
+                                        step,
+                                        ignore_boxes=type_ignore,
+                                        retry_delay_ms=60,
+                                    )
+                                    messages.append(f"Pasted {pasted} chars (clipboard preserved).")
+                                else:
+                                    messages.append(f"Typed {n_typed} chars.")
+                            else:
+                                messages.append(f"Typed {n_typed} chars.")
 
                     self._log(f"[STEP] {action}: {messages[-1] if messages else 'ok'}")
                     idx += 1
@@ -614,17 +797,21 @@ class DesktopExecutor:
             if self._enable_esc_hook:
                 self.kill_switch.stop()
 
-        fresh_jpeg = _pil_to_jpeg(self._capture_fn(), max_dim=1440, quality=78) if include_fresh_jpeg else None
-        after_title = ""
-        try:
-            after_snap = self._snapshot_fn()
-            after_title = str(getattr(after_snap, "title", "") or getattr(after_snap, "window_title", "") or "").strip()
-        except Exception:
-            after_title = ""
+        fresh_jpeg = (
+            zoom_jpeg_override
+            if zoom_jpeg_override is not None
+            else (_pil_to_jpeg(self._capture_fn(), max_dim=1280, quality=78) if include_fresh_jpeg else None)
+        )
+        # Fast <1ms Win32 foreground title lookup instead of a second full 700ms UIA tree walk
+        after_title = _get_foreground_window_title()
+        if not after_title and self._snapshot_fn is not capture_uia_snapshot:
+            try:
+                after_snap = self._snapshot_fn()
+                after_title = str(getattr(after_snap, "title", "") or getattr(after_snap, "window_title", "") or "").strip()
+            except Exception:
+                after_title = ""
         if not after_title:
             after_title = str(getattr(snapshot, "title", "") or getattr(snapshot, "window_title", "") or "").strip()
-        if not after_title:
-            after_title = _get_foreground_window_title()
         current_file = extract_current_file_from_title(after_title) or self.task_files.current_filename
         summary = enforce_hinglish_only(" ".join(m for m in messages if m) or "Done!")
         return DesktopExecutionResult(

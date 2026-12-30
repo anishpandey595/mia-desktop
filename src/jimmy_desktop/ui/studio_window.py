@@ -100,13 +100,16 @@ class MiaStudioWindow(FluentWindow):
 
         scr = QApplication.primaryScreen()
         avail = scr.availableGeometry() if scr else QRect(0, 0, 1280, 720)
-        min_w = min(980, max(780, avail.width() - 32))
-        min_h = min(620, max(520, avail.height() - 32))
+        min_w = min(820, max(720, avail.width() - 80))
+        min_h = min(520, max(460, avail.height() - 60))
         self.setMinimumSize(min_w, min_h)
-        self.resize(min(1120, avail.width() - 24), min(700, avail.height() - 24))
+        target_w = min(900, max(min_w, avail.width() - 120))
+        target_h = min(580, max(min_h, avail.height() - 90))
+        self.resize(target_w, target_h)
+        self._center_on_primary_screen()
 
         # Keep native Fluent navigation rail crisp & uncluttered
-        self.navigationInterface.setExpandWidth(196)
+        self.navigationInterface.setExpandWidth(180)
         self.navigationInterface.setCollapsible(True)
 
         self.module_interfaces: dict[str, LazyStudioPage] = {}
@@ -116,6 +119,17 @@ class MiaStudioWindow(FluentWindow):
 
         self._register_3_tabs()
         self._register_footer_actions()
+
+    def _center_on_primary_screen(self) -> None:
+        scr = QApplication.primaryScreen()
+        avail = scr.availableGeometry() if scr else QRect(0, 0, 1280, 720)
+        cx = avail.x() + max(0, (avail.width() - self.width()) // 2)
+        cy = avail.y() + max(0, (avail.height() - self.height()) // 2)
+        self.move(cx, cy)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._center_on_primary_screen()
 
     @staticmethod
     def _apply_fluent_theme_enum(mode: str) -> None:

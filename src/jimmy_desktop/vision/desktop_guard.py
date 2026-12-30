@@ -43,6 +43,17 @@ class DuplicateClickBlockedError(RuntimeError):
         self.recover = message
 
 
+MAX_CONSECUTIVE_CLICK_MISSES = 2
+
+
+class AntiLoopRecoveryError(RuntimeError):
+    """Raised after 2 consecutive raw clicks with negligible pixel diff; returns structured recovery hints."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.recover = message
+
+
 def _to_rgb_array(image: Any) -> np.ndarray | None:
     if image is None:
         return None
@@ -170,12 +181,37 @@ class DesktopGuard:
         self._blocked_repeat: _AttemptRecord | None = None
         self._current_attempt: _AttemptRecord | None = None
         self._last_aimed_control: UIAControl | None = None
+        self._consecutive_click_misses: int = 0
+
+    @property
+    def consecutive_click_misses(self) -> int:
+        return self._consecutive_click_misses
 
     def reset_turn(self) -> None:
         self.unverified = False
         self._blocked_repeat = None
         self._current_attempt = None
         self._last_aimed_control = None
+        self._consecutive_click_misses = 0
+
+    @staticmethod
+    def build_recovery_guidance(snapshot: UIASnapshot | None = None) -> str:
+        """Build structured recovery hints listing active UIA controls + Layer 0/1/2 alternatives."""
+        names: list[str] = []
+        if snapshot is not None:
+            for c in getattr(snapshot, "controls", ()) or ():
+                nm = str(getattr(c, "name", "") or "").strip()
+                if nm and nm not in names:
+                    names.append(nm)
+                if len(names) >= 8:
+                    break
+        ctrl_hint = f" Active UIA controls: {', '.join(names)}." if names else ""
+        return (
+            "2 consecutive clicks had no effect — stopping blind clicks. "
+            "Use save_dialog (for #32770 Save As), browser_action (for tabs/URLs/Google), "
+            "click_element (for named Windows controls), or zoom_region (for small webpage icons)."
+            f"{ctrl_hint}"
+        )
 
     def observe(self, frame: Any, snapshot: UIASnapshot | None = None) -> None:
         self.last_frame = frame
@@ -204,17 +240,23 @@ class DesktopGuard:
         px, py = _to_phys(float(step["x"]), float(step["y"]), screen_bounds) if has_xy else (bx + bw / 2.0, by + bh / 2.0)
         target = str(step.get("target") or "").strip()
 
+        _CONTAINER_ROLES = frozenset({"pane", "document", "window", "group", "custom", "scrollbar", "toolbar", "header"})
+        _LEAF_CLICK_ROLES = frozenset({"button", "menuitem", "tabitem", "listitem", "checkbox", "radiobutton", "hyperlink", "treeitem", "combobox", "edit"})
+
         best_ctrl: UIAControl | None = None
         if target:
             best_rank: tuple[int, float] = (0, float("inf"))
             for ctrl in snapshot.controls:
+                role_low = str(getattr(ctrl, "role", "") or "").strip().lower()
+                if role_low in _CONTAINER_ROLES:
+                    continue
                 sc = name_score(target, ctrl.name)
                 if sc == 0:
                     continue
                 cx, cy = ctrl.center
                 dist = math.hypot(cx - px, cy - py) if has_xy else 0.0
-                # Exact match allowed within 20% of max screen dim; substring within 10%
-                max_dist = (0.20 if sc == 3 else 0.10) * max_dim
+                # Exact match allowed within 20% of max screen dim; substring within 8%
+                max_dist = (0.20 if sc == 3 else 0.08) * max_dim
                 if has_xy and dist > max_dist:
                     continue
                 cand_rank = (sc, -dist)
@@ -223,8 +265,22 @@ class DesktopGuard:
                     best_ctrl = ctrl
 
         if best_ctrl is None and has_xy:
-            # Smallest UIA control containing (px, py)
-            containing = [c for c in snapshot.controls if c.contains(px, py)]
+            # ONLY snap to a small interactive leaf widget whose center is within 32px of (px, py);
+            # NEVER snap raw webpage/YouTube clicks to a giant Pane/Document/Group container!
+            containing = []
+            for c in snapshot.controls:
+                if not c.contains(px, py):
+                    continue
+                role_low = str(getattr(c, "role", "") or "").strip().lower()
+                if role_low and role_low not in _LEAF_CLICK_ROLES:
+                    continue
+                cw = float(getattr(c, "width", 9999.0))
+                ch = float(getattr(c, "height", 9999.0))
+                if cw > 260.0 or ch > 72.0:
+                    continue
+                cx, cy = c.center
+                if math.hypot(cx - px, cy - py) <= 32.0:
+                    containing.append(c)
             if containing:
                 best_ctrl = min(containing, key=lambda c: c.area)
 
@@ -350,11 +406,14 @@ class DesktopGuard:
             self.unverified = True
             self._blocked_repeat = self._current_attempt
             action = str(step.get("action") or "").lower()
+            if "click" in action:
+                self._consecutive_click_misses += 1
             note = NO_CHANGE_CLICK_MSG if "click" in action else NO_CHANGE_OTHER_MSG
             return False, note, fresh
 
         self.unverified = False
         self._blocked_repeat = None
+        self._consecutive_click_misses = 0
         return True, "", fresh
 
     def refind(
@@ -426,11 +485,13 @@ class DesktopGuard:
 
 
 __all__ = [
+    "AntiLoopRecoveryError",
     "CHANNEL_SUM_DIFF_THRESH",
     "DIFF_RATIO_THRESH",
     "DesktopGuard",
     "DuplicateClickBlockedError",
     "GuardChangedError",
+    "MAX_CONSECUTIVE_CLICK_MISSES",
     "MAX_DIFF_PIXELS_CAP",
     "NO_CHANGE_CLICK_MSG",
     "NO_CHANGE_OTHER_MSG",

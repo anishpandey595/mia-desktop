@@ -473,7 +473,6 @@ class MiaHubPage(_StudioPageBase):
         self.quick_chips: list[PushButton] = []
         for label, cmd in (
             ("Open Notepad", "open notepad"),
-            ("Show numbers", "show numbers"),
             ("Search YouTube", "open youtube"),
         ):
             chip = PushButton(label, chat_w)
@@ -666,6 +665,7 @@ class MiaHubPage(_StudioPageBase):
         else:
             self.mia_status_lbl.setText("Mia · Ready")
             self.btn_mic_pill.setText("Mic off")
+        self._sync_hey_mia_link(bool(self.state_bus.wake_word_enabled))
 
     def _toggle_hey_mia(self) -> None:
         want = not bool(self.state_bus.wake_word_enabled)
@@ -674,7 +674,12 @@ class MiaHubPage(_StudioPageBase):
         save_settings(self.settings)
 
     def _sync_hey_mia_link(self, enabled: bool) -> None:
-        self.btn_hey_mia_link.setText('"Hey Mia" Active' if enabled else 'Enable "Hey Mia"')
+        if enabled and self.state_bus.voice_on:
+            self.btn_hey_mia_link.setText('"Hey Mia" Paused (Mic on)')
+        elif enabled:
+            self.btn_hey_mia_link.setText('"Hey Mia" Active')
+        else:
+            self.btn_hey_mia_link.setText('Enable "Hey Mia"')
 
     # -- Left Mia Companion Card handlers --
     def _apply_mia_size_pct(self, pct: int) -> None:

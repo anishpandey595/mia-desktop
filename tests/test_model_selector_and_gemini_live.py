@@ -618,3 +618,274 @@ def test_studio_echo_guard_toggle_and_mood_percentage_labels(tmp_path: Path, mon
         hpage.close()
         vpage.close()
         dpage.close()
+
+
+def test_gemini_live_next_frame_if_changed_uses_keyword_force_true() -> None:
+    """Ensure ScreenStream.next_frame_if_changed is never called with a positional bool (prevents TypeError)."""
+    import asyncio
+    from pathlib import Path
+    from jimmy_desktop.voice.gemini_live import ScreenStream
+
+    src = Path("src/jimmy_desktop/voice/gemini_live.py").read_text(encoding="utf-8")
+    assert "next_frame_if_changed, True)" not in src
+    assert "next_frame_if_changed(True)" not in src
+
+    ss = ScreenStream(capture_fn=lambda: b"fake_jpeg", interval_sec=60.0)
+    out = asyncio.run(asyncio.to_thread(ss.next_frame_if_changed, force=True))
+    assert out == b"fake_jpeg"
+
+
+def test_sleep_phrase_matches_noisy_youtube_prefix_and_split_chunks() -> None:
+    from jimmy_desktop.voice.gemini_live import GeminiLiveController, append_transcript_chunk
+
+    ctrl = GeminiLiveController(
+        api_key_getter=lambda: "AIza-fake",
+        model_getter=lambda: "gemini-4-live",
+        system_instruction_getter=lambda: "Mia",
+    )
+    # Noisy YouTube speaker-bleed prefix followed by directive sleep in trailing 8-word tail
+    assert ctrl.check_sleep_phrase(
+        "and welcome back to the channel subscribe for more videos okay mia go to sleep"
+    ) is True
+    assert ctrl.check_sleep_phrase("blah blah song lyrics ab so jao") is True
+    assert ctrl.check_sleep_phrase("please go to sleep") is True
+    assert ctrl.check_sleep_phrase("time to sleep") is True
+    assert ctrl.check_sleep_phrase("good night mia") is True
+
+    # Split transcript chunks ("go to" + "sleep") accumulated into turn buffer
+    buf = append_transcript_chunk("", "okay mia go to")
+    assert ctrl.check_sleep_phrase(buf) is False
+    buf = append_transcript_chunk(buf, "sleep")
+    assert ctrl.check_sleep_phrase(buf) is True
+
+
+def test_sleep_phrase_rejects_non_directive_mentions() -> None:
+    from jimmy_desktop.voice.gemini_live import GeminiLiveController
+
+    ctrl = GeminiLiveController(
+        api_key_getter=lambda: "AIza-fake",
+        model_getter=lambda: "gemini-4-live",
+        system_instruction_getter=lambda: "Mia",
+    )
+    for phrase in (
+        "I couldn't sleep last night",
+        "give me some sleep tips",
+        "set sleep timer 20 min",
+        "how to improve sleep quality",
+        "I need 8 hours of sleep",
+        "I need more sleep today",
+    ):
+        assert ctrl.check_sleep_phrase(phrase) is False, f"Falsely matched: {phrase}"
+
+
+def test_sleep_pending_suppresses_desktop_tools_and_fires_fallback_without_turn_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """During a sleep turn, desktop tool calls are skipped and 5s fallback completes sleep even if turnComplete never arrives."""
+    import asyncio
+    import json
+    import aiohttp
+    from jimmy_desktop.voice.gemini_live import GeminiLiveController
+
+    executed_tools: list[Any] = []
+    standby_reasons: list[str] = []
+    sent_payloads: list[dict[str, Any]] = []
+
+    class _FakeWs:
+        def __init__(self) -> None:
+            self.closed = False
+            self._q: asyncio.Queue[Any] = asyncio.Queue()
+
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            sent_payloads.append(payload)
+            if "setup" in payload:
+                # 1. setupComplete
+                await self._q.put(SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps({"setupComplete": {}})))
+                # 2. Split noisy YouTube + "go to" + "sleep" transcript (NO turnComplete!)
+                await self._q.put(SimpleNamespace(
+                    type=aiohttp.WSMsgType.TEXT,
+                    data=json.dumps({"serverContent": {"inputTranscription": {"text": "video audio mia go to"}}}),
+                ))
+                await self._q.put(SimpleNamespace(
+                    type=aiohttp.WSMsgType.TEXT,
+                    data=json.dumps({"serverContent": {"inputTranscription": {"text": "sleep"}}}),
+                ))
+                # 3. Erroneous desktop tool call emitted during the sleep turn -> MUST be skipped!
+                await self._q.put(SimpleNamespace(
+                    type=aiohttp.WSMsgType.TEXT,
+                    data=json.dumps({"toolCall": {"functionCalls": [{"id": "tc1", "name": "desktop", "args": {"steps": [{"action": "open", "text": "notepad", "effect": "none"}]}}]}}),
+                ))
+
+        async def close(self) -> None:
+            self.closed = True
+            await self._q.put(SimpleNamespace(type=aiohttp.WSMsgType.CLOSED, data=None))
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            msg = await self._q.get()
+            if msg.type == aiohttp.WSMsgType.CLOSED:
+                raise StopAsyncIteration
+            return msg
+
+    fake_ws = _FakeWs()
+
+    class _FakeClientSession:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def ws_connect(self, *_a, **_kw):
+            return fake_ws
+
+    class _FakeOutStream:
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(aiohttp, "ClientSession", _FakeClientSession)
+    import sounddevice as sd
+    monkeypatch.setattr(sd, "RawOutputStream", lambda **_kw: _FakeOutStream())
+
+    ctrl = GeminiLiveController(
+        api_key_getter=lambda: "AIza-fake",
+        model_getter=lambda: "gemini-4-live",
+        system_instruction_getter=lambda: "Mia",
+        tool_executor=lambda steps: (executed_tools.append(steps), ["ran"])[1],
+        on_standby_requested=standby_reasons.append,
+        sleep_fallback_sec=0.12,
+    )
+    ctrl._mic_enabled = False
+    ctrl._session_gen = 1
+    ctrl._stop_event.clear()
+
+    asyncio.run(ctrl._run_single_session("AIza-fake", "gemini-4-live", gen=1))
+    assert executed_tools == [], f"Desktop tool should have been skipped during sleep turn: {executed_tools}"
+    assert standby_reasons == ["sleep_command"]
+    assert ctrl._sleep_pending_turn is False
+    # Verify toolResponse sent skipped="sleep_requested"
+    tool_resps = [p for p in sent_payloads if "toolResponse" in p]
+    assert tool_resps, f"Expected skipped toolResponse, got {sent_payloads}"
+    resp_body = tool_resps[0]["toolResponse"]["functionResponses"][0]["response"]
+    assert resp_body.get("skipped") == "sleep_requested"
+
+
+def test_sleep_handoff_not_aborted_when_turn_complete_cancels_fallback_mid_playback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproduces the exact voice 'Go to sleep' race where sleep_fallback_task wakes while audio is still playing
+    and turn_complete arrives mid-wait to cancel it — sleep_command and activity='off' MUST still emit!"""
+    import asyncio
+    import json
+    import aiohttp
+    from jimmy_desktop.voice.gemini_live import GeminiLiveController
+
+    activities: list[str] = []
+    standby_reasons: list[str] = []
+
+    class _FakeWs:
+        def __init__(self) -> None:
+            self.closed = False
+            self._q: asyncio.Queue[Any] = asyncio.Queue()
+
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            if "setup" in payload:
+                await self._q.put(SimpleNamespace(type=aiohttp.WSMsgType.TEXT, data=json.dumps({"setupComplete": {}})))
+                await self._q.put(SimpleNamespace(
+                    type=aiohttp.WSMsgType.TEXT,
+                    data=json.dumps({"serverContent": {"inputTranscription": {"text": "Go to sleep."}}}),
+                ))
+
+                async def _delayed_turn_complete() -> None:
+                    # Wait until sleep_fallback_sec (0.06s) has woken up and is awaiting playback_queue.is_playing
+                    await asyncio.sleep(0.14)
+                    await self._q.put(SimpleNamespace(
+                        type=aiohttp.WSMsgType.TEXT,
+                        data=json.dumps({"serverContent": {"turnComplete": True}}),
+                    ))
+
+                asyncio.create_task(_delayed_turn_complete())
+
+        async def close(self) -> None:
+            self.closed = True
+            await self._q.put(SimpleNamespace(type=aiohttp.WSMsgType.CLOSED, data=None))
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            msg = await self._q.get()
+            if msg.type == aiohttp.WSMsgType.CLOSED:
+                raise StopAsyncIteration
+            return msg
+
+    fake_ws = _FakeWs()
+
+    class _FakeClientSession:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def ws_connect(self, *_a, **_kw):
+            return fake_ws
+
+    class _FakeOutStream:
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(aiohttp, "ClientSession", _FakeClientSession)
+    import sounddevice as sd
+    monkeypatch.setattr(sd, "RawOutputStream", lambda **_kw: _FakeOutStream())
+
+    ctrl = GeminiLiveController(
+        api_key_getter=lambda: "AIza-fake",
+        model_getter=lambda: "gemini-4-live",
+        system_instruction_getter=lambda: "Mia",
+        on_activity=activities.append,
+        on_standby_requested=standby_reasons.append,
+        sleep_fallback_sec=0.06,
+    )
+    # Keep playback_queue.is_playing True for ~0.25s so fallback task is mid-await when turnComplete arrives
+    ctrl.playback_queue.push(b"\x01\x00" * 480)
+    orig_is_playing = type(ctrl.playback_queue).is_playing
+    t_start = [0.0]
+
+    async def _run() -> None:
+        import time as _t
+        t_start[0] = _t.monotonic()
+        monkeypatch.setattr(
+            type(ctrl.playback_queue),
+            "is_playing",
+            property(lambda _self: (_t.monotonic() - t_start[0]) < 0.25),
+        )
+        ctrl._mic_enabled = False
+        ctrl._session_gen = 1
+        ctrl._stop_event.clear()
+        await ctrl._run_single_session("AIza-fake", "gemini-4-live", gen=1)
+        monkeypatch.setattr(type(ctrl.playback_queue), "is_playing", orig_is_playing)
+
+    asyncio.run(_run())
+    assert standby_reasons == ["sleep_command"]
+    assert activities[-1] == "off"

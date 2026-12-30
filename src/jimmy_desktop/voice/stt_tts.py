@@ -1896,8 +1896,10 @@ class ContinuousVoiceController:
                 if self._on_reply is not None:
                     self._on_reply(reply_text)
 
+            from jimmy_desktop.brain.command_router import is_explicit_local_action_intent
+
             dec = self.router.route(gated_query, log_sample=True) if self.router is not None else None
-            if dec is not None and is_action_intent(dec.intent):
+            if dec is not None and is_explicit_local_action_intent(dec.intent):
                 trace.source = "router"
                 trace.llm_first_token_ts = time.perf_counter()
                 if self._on_command is not None:
@@ -1911,28 +1913,6 @@ class ContinuousVoiceController:
                 )
                 if not self._cancel_turn.is_set():
                     _reveal_reply_once(safe_reply)
-                self.name_gate.mark_assistant_finished()
-            elif (
-                local_hit := self._local_replies.match_chat(
-                    gated_query,
-                    char_name=char_name,
-                    long_term_memory=self.long_term_memory,
-                    char_id=char_id,
-                )
-            ) is not None:
-                trace.source = "local_replies"
-                trace.llm_first_token_ts = time.perf_counter()
-                trace.reply_text_ready_ts = trace.llm_first_token_ts
-                if self.long_term_memory is not None:
-                    self.long_term_memory.record_turn_async(char_id, "user", gated_query, extract_facts=False)
-                    self.long_term_memory.record_turn_async(char_id, "assistant", local_hit, extract_facts=False)
-                self._speak_sentences_pipelined(
-                    [local_hit],
-                    trace,
-                    on_playback_started=lambda: _reveal_reply_once(local_hit),
-                )
-                if not self._cancel_turn.is_set():
-                    _reveal_reply_once(local_hit)
                 self.name_gate.mark_assistant_finished()
             elif not smart_online or all_providers_unavailable(self.llm_client):
                 trace.source = "local_fallback"

@@ -125,6 +125,7 @@ class SystemAecMicPipeline:
         self._stream_delay_ms = max(0, int(stream_delay_ms))
 
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.RLock()
         self._ap: Any = audio_processor
         self._ap_init_attempted = audio_processor is not None
         self._ap_available = audio_processor is not None
@@ -276,6 +277,21 @@ class SystemAecMicPipeline:
                 self._bypassed_blocks += 1
                 return mic_pcm_20ms
             try:
+                import array as _arr
+                import math as _math
+                import time as _time
+
+                def _pcm_rms(buf: bytes) -> float:
+                    if not buf:
+                        return 0.0
+                    a = _arr.array("h")
+                    a.frombytes(buf[: (len(buf) // 2) * 2])
+                    if not a:
+                        return 0.0
+                    sq = sum(int(x) * int(x) for x in a) / float(len(a))
+                    return min(1.0, _math.sqrt(sq) / 32768.0)
+
+                now_ts = _time.monotonic()
                 for offset in range(0, len(raw), FRAME_10MS_BYTES):
                     subframe = raw[offset : offset + FRAME_10MS_BYTES]
                     if self._reverse_frames:
@@ -284,9 +300,21 @@ class SystemAecMicPipeline:
                     else:
                         rev_frame = _ZERO_FRAME_10MS
                         self._silent_reverse_frames_fed += 1
+                    rev_rms = _pcm_rms(rev_frame) if rev_frame is not _ZERO_FRAME_10MS else 0.0
+                    if rev_rms >= 0.012:
+                        self._speaker_active_until = now_ts + 0.35
+                        self._last_speaker_rms = rev_rms
                     ap.process_reverse_stream(rev_frame)
                     cleaned = ap.process_stream(subframe)
-                    out.extend(cleaned if isinstance(cleaned, (bytes, bytearray)) else subframe)
+                    cleaned_bytes = bytes(cleaned) if isinstance(cleaned, (bytes, bytearray)) else subframe
+                    # Residual speaker-bleed gate: when YouTube/system audio is playing on laptop speakers,
+                    # suppress residual nonlinear speaker bleed below double-talk threshold so Mia never obeys videos.
+                    if now_ts < getattr(self, "_speaker_active_until", 0.0):
+                        ref_rms = max(rev_rms, float(getattr(self, "_last_speaker_rms", 0.0)) * 0.7)
+                        c_rms = _pcm_rms(cleaned_bytes)
+                        if c_rms < max(0.032, ref_rms * 0.45):
+                            cleaned_bytes = _ZERO_FRAME_10MS
+                    out.extend(cleaned_bytes)
                 self._processed_blocks += 1
             except Exception as exc:
                 log.debug("WebRTC AEC process_stream fallback: %s", type(exc).__name__)
@@ -446,41 +474,42 @@ class SystemAecMicPipeline:
             return False
 
     def stop(self) -> None:
-        """Stop mic capture and WASAPI loopback streams cleanly."""
-        self._stop_event.set()
-        self._running = False
-        self._loopback_active = False
-        self._on_pcm_20ms = None
+        """Stop mic capture and WASAPI loopback streams cleanly (thread-safe, idempotent)."""
+        with self._lifecycle_lock:
+            self._stop_event.set()
+            self._running = False
+            self._loopback_active = False
+            self._on_pcm_20ms = None
 
-        mic = self._mic_stream
-        self._mic_stream = None
-        if mic is not None:
-            for fn_name in ("stop", "close"):
+            mic = self._mic_stream
+            self._mic_stream = None
+            if mic is not None:
+                for fn_name in ("stop", "close"):
+                    try:
+                        getattr(mic, fn_name)()
+                    except Exception:
+                        pass
+
+            lb = self._loopback_stream
+            self._loopback_stream = None
+            if lb is not None:
+                for fn_name in ("stop_stream", "close"):
+                    try:
+                        getattr(lb, fn_name)()
+                    except Exception:
+                        pass
+
+            pa = self._pa
+            self._pa = None
+            if pa is not None:
                 try:
-                    getattr(mic, fn_name)()
+                    pa.terminate()
                 except Exception:
                     pass
 
-        lb = self._loopback_stream
-        self._loopback_stream = None
-        if lb is not None:
-            for fn_name in ("stop_stream", "close"):
-                try:
-                    getattr(lb, fn_name)()
-                except Exception:
-                    pass
-
-        pa = self._pa
-        self._pa = None
-        if pa is not None:
-            try:
-                pa.terminate()
-            except Exception:
-                pass
-
-        with self._lock:
-            self._reverse_buf.clear()
-            self._reverse_frames.clear()
+            with self._lock:
+                self._reverse_buf.clear()
+                self._reverse_frames.clear()
 
 
 __all__ = [

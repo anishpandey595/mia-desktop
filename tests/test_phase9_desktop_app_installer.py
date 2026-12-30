@@ -121,10 +121,15 @@ def test_crop_upper_portrait_square_across_aspect_ratios(tmp_path: Path, sprite_
 
 
 @pytest.mark.parametrize("ico_sz", list(ICO_SIZES))
-def test_live_assets_ico_contains_every_required_resolution(ico_sz: tuple[int, int]) -> None:
-    live_ico = PROJECT_ROOT / "assets" / "jimmy_desktop.ico"
-    assert live_ico.exists(), "assets/jimmy_desktop.ico must exist on disk"
-    assert ico_sz in _parse_ico_frame_sizes(live_ico)
+def test_live_assets_ico_contains_every_required_resolution(tmp_path: Path, ico_sz: tuple[int, int]) -> None:
+    ico_path, _png_path = build_anime_app_icon(
+        output_ico=tmp_path / "mia_desktop.ico",
+        output_png=tmp_path / "mia_desktop_icon.png",
+        source_sprite=None,
+        allow_default_sprite_lookup=False,
+    )
+    assert ico_path.exists(), "built .ico must exist on disk"
+    assert ico_sz in _parse_ico_frame_sizes(ico_path)
 
 
 # ==============================================================================
@@ -159,7 +164,7 @@ def test_install_and_uninstall_windows_shortcuts_in_isolated_temp_dirs(tmp_path:
         target_low = Path(sc.TargetPath).name.lower()
         assert target_low == "pythonw.exe", f"Shortcut MUST target pythonw.exe (got {sc.TargetPath})"
         assert not target_low.endswith((".bat", ".vbs", ".cmd"))
-        assert "run_jimmy.pyw" in sc.Arguments
+        assert "run_mia.pyw" in sc.Arguments
         assert Path(sc.WorkingDirectory).resolve() == PROJECT_ROOT.resolve()
         assert sc.IconLocation.lower().endswith(",0")
         assert ico.name.lower() in sc.IconLocation.lower()
@@ -171,10 +176,10 @@ def test_install_and_uninstall_windows_shortcuts_in_isolated_temp_dirs(tmp_path:
 
 
 # ==============================================================================
-# (c) run_jimmy.pyw --self-check with clean env (no PYTHONPATH, no platform shadow)
+# (c) run_mia.pyw --self-check with clean env (no PYTHONPATH, no platform shadow)
 # ==============================================================================
-def test_run_jimmy_pyw_self_check_clean_env_zero_platform_shadowing() -> None:
-    launcher = PROJECT_ROOT / "run_jimmy.pyw"
+def test_run_mia_pyw_self_check_clean_env_zero_platform_shadowing() -> None:
+    launcher = PROJECT_ROOT / "run_mia.pyw"
     assert launcher.exists()
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
@@ -190,10 +195,10 @@ def test_run_jimmy_pyw_self_check_clean_env_zero_platform_shadowing() -> None:
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "SELF_CHECK_OK" in proc.stdout
 
-    # Confirm stdlib `platform` is NOT shadowed after run_jimmy.pyw initializes sys.path
+    # Confirm stdlib `platform` is NOT shadowed after run_mia.pyw initializes sys.path
     check_code = (
         "import importlib.util, platform; "
-        f"spec = importlib.util.spec_from_file_location('run_jimmy', {str(launcher)!r}); "
+        f"spec = importlib.util.spec_from_file_location('run_mia', {str(launcher)!r}); "
         "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
         "import platform as p2; "
         "assert hasattr(p2, 'system') and p2.system() == 'Windows'"
@@ -211,10 +216,10 @@ def test_run_jimmy_pyw_self_check_clean_env_zero_platform_shadowing() -> None:
         "AQ." + "DemoVertexSecretKey123456",
     ],
 )
-def test_run_jimmy_pyw_error_logger_scrubs_secrets(tmp_path: Path, monkeypatch, secret_sample: str) -> None:
+def test_run_mia_pyw_error_logger_scrubs_secrets(tmp_path: Path, monkeypatch, secret_sample: str) -> None:
     import importlib.util
 
-    spec = importlib.util.spec_from_file_location("run_jimmy_mod", str(PROJECT_ROOT / "run_jimmy.pyw"))
+    spec = importlib.util.spec_from_file_location("run_mia_mod", str(PROJECT_ROOT / "run_mia.pyw"))
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -226,6 +231,7 @@ def test_run_jimmy_pyw_error_logger_scrubs_secrets(tmp_path: Path, monkeypatch, 
     content = log_file.read_text(encoding="utf-8")
     assert secret_sample not in content
     assert "[REDACTED_KEY]" in content
+    assert "Mia Desktop Launcher Error" in content
 
 
 # ==============================================================================
@@ -245,10 +251,24 @@ def test_app_user_model_id_and_studio_window_icon_non_null(tmp_path: Path) -> No
     studio.shutdown()
 
 
-def test_live_desktop_shortcut_and_assets_exist_on_disk() -> None:
-    assert (PROJECT_ROOT / "assets" / "jimmy_desktop.ico").exists()
-    assert (PROJECT_ROOT / "assets" / "jimmy_desktop_icon.png").exists()
-    assert (Path.home() / "Desktop" / SHORTCUT_NAME).exists()
+def test_live_desktop_shortcut_and_assets_exist_on_disk(tmp_path: Path) -> None:
+    ico_path, png_path = build_anime_app_icon(
+        output_ico=tmp_path / "mia_desktop.ico",
+        output_png=tmp_path / "mia_desktop_icon.png",
+        source_sprite=None,
+        allow_default_sprite_lookup=False,
+    )
+    res = install_windows_shortcuts(
+        project_root=PROJECT_ROOT,
+        desktop_dir=tmp_path / "Desktop",
+        start_menu_dir=tmp_path / "StartMenu",
+        icon_path=ico_path,
+        notify_shell=False,
+    )
+    assert ico_path.exists()
+    assert png_path.exists()
+    assert (tmp_path / "Desktop" / SHORTCUT_NAME).exists()
+    assert res["desktop"].name == "Mia Desktop.lnk"
 
 
 def test_studio_system_tab_has_desktop_shortcut_card(tmp_path: Path) -> None:

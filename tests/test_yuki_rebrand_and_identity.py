@@ -36,10 +36,10 @@ def test_yuki_desktop_rebrand_strings_and_dynamic_chat_title(tmp_path: Path, mon
     monkeypatch.setenv("APPDATA", str(tmp_path))
 
     banner = format_version_banner()
-    assert banner.startswith("Yuki Desktop v")
+    assert banner.startswith("Mia Desktop v")
 
     bundle = build_diagnostics_bundle(AppSettings(), logs_dir=tmp_path / "logs")
-    assert "=== Yuki Desktop Diagnostics Bundle ===" in bundle
+    assert "=== Mia Desktop Diagnostics Bundle ===" in bundle
 
     bus = CompanionStateBus(active_character="cutiepie")
     dock = EdgeDockWindow(state_bus=bus, enable_global_mouse_listener=False)

@@ -174,8 +174,46 @@ class VoiceSubtitleHUD(QWidget):
     def _listening_label(self) -> str:
         name = self._active_speaker_name()
         if not name or name == "Companion":
-            return "Mia is listening..."
+            name = "Mia"
+        if not self.state_bus.voice_on:
+            act = self.state_bus.voice_activity
+            if act == "speaking":
+                return f"{name} is replying..."
+            if act == "thinking":
+                return f"Asking {name}..."
+            return name
         return f"{name} is listening..."
+
+    def clear_transient_text(self) -> None:
+        """Clear stale user/assistant/error/status text before starting a fresh Live Mic session."""
+        self._error_text = ""
+        self._user_text = ""
+        self._assistant_text = ""
+        self._status_text = ""
+        self._audio_rms = 0.0
+        # Prevent _on_voice_state_changed from re-hydrating stale previous-session replies from state_bus
+        if hasattr(self.state_bus, "_user_transcript"):
+            self.state_bus._user_transcript = ""
+        if hasattr(self.state_bus, "_assistant_reply"):
+            self.state_bus._assistant_reply = ""
+        self.update()
+
+    def reset_and_hide(self) -> None:
+        """Immediately stop animations, clear transient text/status, and hide the HUD."""
+        self._wave_timer.stop()
+        self._command_hide_timer.stop()
+        self._error_hide_timer.stop()
+        self._error_text = ""
+        self._user_text = ""
+        self._assistant_text = ""
+        self._status_text = ""
+        self._audio_rms = 0.0
+        if hasattr(self.state_bus, "_user_transcript"):
+            self.state_bus._user_transcript = ""
+        if hasattr(self.state_bus, "_assistant_reply"):
+            self.state_bus._assistant_reply = ""
+        self.collapse(animate=False)
+        self.hide()
 
     def set_audio_rms(self, rms: float) -> None:
         self._audio_rms = max(0.0, min(1.0, float(rms)))
@@ -347,6 +385,9 @@ class VoiceSubtitleHUD(QWidget):
         if act == "speaking":
             return ("SPEAKING", PALETTE["violet"])
         if self.state_bus.voice_on:
+            low_st = (self._status_text or "").lower()
+            if "connecting" in low_st or "retrying" in low_st:
+                return ("CONNECTING...", PALETTE["amber"])
             return ("MIC READY", PALETTE["cyan"])
         return ("IDLE", PALETTE["gray"])
 
